@@ -674,7 +674,9 @@ JNIEXPORT jint JNICALL Java_dev_nxnative_android_Native_pinThreads(JNIEnv *env, 
         // Fast: the cores at the top clock. Middle: the others at 75 % of it or more (a mid cluster: 2.8 of 3.19 GHz on a Snapdragon 8 Gen 2, 3.53 of 4.32 on an
         // 8 Elite), never the small cores (1.8 of 2.8 on an older big.LITTLE). Without a middle group the encoder and the game share the fast cores
         CPU_ZERO(&fast); CPU_ZERO(&mid);
-        for (int c = 0; c < n; c++) { long k = cpu_max_khz(c); if (k == top) CPU_SET(c, &fast); else if (k * 4 >= top * 3) CPU_SET(c, &mid); }
+        // PEANUTS OPTIMIZED: a middle core runs above 80 % of the top clock (2.8 of 3.19 GHz, 3.53 of 4.32 pass). At 75 % the Snapdragon 778G's Cortex-A55 cores
+        // (1.8 of 2.4 GHz) counted as middle cores and the game's threads ran there; on a Huawei phone (cpuset /vip, never top-app) that placement holds the whole run
+        for (int c = 0; c < n; c++) { long k = cpu_max_khz(c); if (k == top) CPU_SET(c, &fast); else if (k * 5 > top * 4) CPU_SET(c, &mid); }
         if (!CPU_COUNT(&mid)) mid = fast;
         ready = 1;
         fprintf(stderr, "[nxlaunch] thread placement: the replay thread on %d core(s) at %ld MHz, the encoder and the game on %d%s\n",
@@ -711,6 +713,11 @@ JNIEXPORT jint JNICALL Java_dev_nxnative_android_Native_pinThreads(JNIEnv *env, 
         // when it moves the app between foreground and background
         const cpu_set_t *to = g == 1 ? &replay : &mid;
         if (isolate && !strncmp(name, "0x1001 ", sizeof("0x1001 ") - 1)) to = &main_core;   // PEANUTS
+        // PEANUTS OPTIMIZED: without a middle cluster (the encoder and the game share the fast cores) only the game's main thread joins the replay and the encoder
+        // there; the game's other threads (workers, audio, streaming) get every core, so they use the small cores instead of crowding the three that set the frame
+        static cpu_set_t everyone; static int every_ready;
+        if (!every_ready) { CPU_ZERO(&everyone); int nc = (int)sysconf(_SC_NPROCESSORS_CONF); for (int c = 0; c < nc && c < CPU_SETSIZE; c++) CPU_SET(c, &everyone); every_ready = 1; }
+        if (g == 2 && CPU_EQUAL(&mid, &fast) && !strncmp(name, "0x", 2) && strncmp(name, "0x1001 ", sizeof("0x1001 ") - 1)) to = &everyone;
         cpu_set_t cur;
         if (!sched_getaffinity(tid, sizeof cur, &cur) && CPU_EQUAL(&cur, to)) continue;
         if (!sched_setaffinity(tid, sizeof *to, to)) placed++;   // fails while a core is parked (core control at low load): the next call places it
