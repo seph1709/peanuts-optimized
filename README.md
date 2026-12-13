@@ -1,32 +1,13 @@
-# Peanuts Optimized
-
-[Peanuts Native](https://github.com/igawa6/peanuts-native) 0.2.1, changed so Switch games run on Android 12 Snapdragon phones.
-
-**[Download the APK](https://github.com/seph1709/peanuts-optimized/releases/latest/download/PeanutsOptimized.apk)**
-
-Needs Android 12 or newer and a Snapdragon (Adreno 6xx/7xx) GPU. After installing, go to Settings › GPU driver › Download and pick **seph1709 Turnip UBWC**. On Android 12 the phone's own driver can't draw games, so this step is required. Updating keeps your saves; don't uninstall first.
-
-## Changes from Peanuts Native
-
-- Android 12 is no longer blocked. Games run there with a Turnip driver.
-- [My Turnip build](https://github.com/seph1709/turnip-a6xx-ubwc) is in the driver list, about 10–15% faster on Adreno 6xx/7xx.
-- The driver list still loads when GitHub's hourly limit is hit.
-- Pokémon Shield: the crowd in the opening no longer flickers.
-
-Everything else is Peanuts Native's work. Their README follows.
-
----
-
-<h1 align="center">Peanuts Native</h1>
+<h1 align="center">Peanuts Optimized</h1>
 
 <p align="center">
-  Nintendo Switch games running natively on Android dual-screen handhelds, with a live companion on the second screen.
+  Nintendo Switch games running natively on Android, now also on Android 12 Snapdragon phones. A fork of Peanuts Native.
 </p>
 
 <p align="center">
-  <img alt="status" src="https://img.shields.io/badge/release-0.2.1-brightgreen"> <!-- PEANUTS -->
+  <img alt="status" src="https://img.shields.io/badge/release-0.2.1--opt1-brightgreen"> <!-- PEANUTS -->
   <img alt="license" src="https://img.shields.io/badge/license-GPL--3.0--or--later-blue">
-  <img alt="platform" src="https://img.shields.io/badge/platform-Android%2013%2B-green">
+  <img alt="platform" src="https://img.shields.io/badge/platform-Android%2012%2B-green">
 </p>
 
 <div align="center">
@@ -34,7 +15,7 @@ Everything else is Peanuts Native's work. Their README follows.
 </div>
 
 > [!NOTE]
-> Peanuts Native is in development. The current release is on the [releases page](https://github.com/igawa6/peanuts-native/releases). It is not affiliated with Nintendo.
+> Peanuts Optimized is a fork of [Peanuts Native](https://github.com/igawa6/peanuts-native) 0.2.1. Get the APK from the [releases page](https://github.com/seph1709/peanuts-optimized/releases/latest). It is not affiliated with Nintendo.
 
 ## Contents <!-- PEANUTS -->
 
@@ -50,6 +31,13 @@ On a dual-screen handheld such as the AYN Thor, the game plays on the top screen
 companion for that game: a map, your party, items or quests, read live from the running game and touchable. Companions
 use the same package format as [Eden Duo](https://github.com/igawa6/eden-duo), so every Eden Duo companion works here
 too.
+
+## What Peanuts Optimized changes
+
+- Android 12 is no longer blocked: games run there with a Turnip driver.
+- [seph1709 Turnip UBWC](https://github.com/seph1709/turnip-a6xx-ubwc) is in the driver list, about 10–15% faster on Adreno 6xx/7xx.
+- The driver list still loads when GitHub's hourly limit is reached.
+- Pokémon Shield: the crowd in the opening no longer flickers.
 
 ## Supported games
 
@@ -345,11 +333,9 @@ What Peanuts Native has beyond running a game, and who made it. Everyone's work 
 - An Android phone or handheld. A dual-screen Android handheld is recommended: the companion runs on its second
   screen. Peanuts Native is developed and tested on the AYN Thor. On a single-screen phone the game runs too, without
   the companion.
-- Android 13 or later, a Snapdragon GPU with Vulkan 1.3, and 12 GB of RAM recommended (less is fine
-  when the game runs fine on your phone). A Turnip Vulkan driver is
-  recommended; the app can download one.
-- Android 12 (experimental): the app installs and opens, and the library, settings, imports and saves work, but games
-  need Android 13. Starting a game says so. <!-- PEANUTS: Android 12 support (app only) -->
+- Android 12 or later, a Snapdragon GPU, and 12 GB of RAM recommended (less is fine when the game runs fine on your
+  phone). A Turnip Vulkan driver is recommended, and on Android 12 it is required: the phone's own driver there is
+  usually Vulkan 1.1 and shows a black screen. In the app: Settings › GPU driver › Download › **seph1709 Turnip UBWC**.
 - Free storage for the game and its build. Plan for the size of the game plus a few GB.
 - Your own `prod.keys`, your own firmware dump (a folder or a `.zip`) and your own game dump (NSP, XCI, either compressed
   as NSZ or XCZ, or a dump folder), with its update. <!-- PEANUTS: .nsz and .xcz (issue #149) -->
@@ -362,7 +348,7 @@ will ever ask you for money, keys or game files.
 
 ## Getting started
 
-1. Install the APK and allow All files access when asked.
+1. Install the [APK](https://github.com/seph1709/peanuts-optimized/releases/latest/download/PeanutsOptimized.apk) and allow All files access when asked. To update, install the new APK over the old one: your saves stay.
 2. On the first screen, add your **Keys** (`prod.keys`), pick your **Game folder**, and add your **Firmware**. Both
    keys and firmware are needed before the first build. A build folder is optional (Settings, Library, **Build
    folder**): pick one, on the phone or the microSD card, to keep every build there, organized by title ID.
