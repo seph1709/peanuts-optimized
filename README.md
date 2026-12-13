@@ -1,6 +1,8 @@
 # Peanuts Optimized
 
-A fork of [Peanuts Native](https://github.com/igawa6/peanuts-native) (0.2.1) by seph1709.
+**Play Nintendo Switch games on Android 12 phones.** Peanuts Optimized is a fork of [Peanuts Native](https://github.com/igawa6/peanuts-native) (0.2.1) that removes the "Android 13 or newer" block, so Snapdragon (Adreno 6xx/7xx) phones on Android 12 can run games with a Turnip Vulkan driver, and it adds a faster Turnip driver to the in-app download list.
+
+**Works on:** Android 12 or newer, arm64, Snapdragon / Adreno GPU. **Not for:** Mali or Exynos phones on Android 12 (Turnip cannot run there).
 
 ## Download
 
