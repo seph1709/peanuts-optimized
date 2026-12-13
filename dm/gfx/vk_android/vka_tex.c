@@ -608,7 +608,7 @@ static vka_img *img_create(const tex_t *t, const vka_fmt *f, uint32_t base) {
 static VkFormat class_twin(VkFormat v, int cls);
 // PEANUTS: DM_VK_UBWC_RAWVIEW (default 1, every game; found on Xenoblade Chronicles: Definitive Edition): raw uint views of packed 4-byte formats (class_twin) and uncompressed
 // images that hold one (img_create_ rawv). 0: both as before. Read once with the device (restart)
-static int rawview_on(void) { return VKA_ENV("DM_VK_UBWC_RAWVIEW", 1); }
+static int rawview_on(void) { return vka_ubwc_rawview(); }   // PEANUTS OPTIMIZED: 0 by default on Turnip a6xx (vka_dev.c)
 static vka_img *img_create_(const tex_t *t, const vka_fmt *f, uint32_t base, int res, int *why, uint64_t *need) {
     const nvn_texdesc *d = &t->d;
     // PEANUTS(upstream-candidate): buffer textures as 2D row-wrapped images (Three Houses' KTGL decal/light lists); general fix, not Peanuts-specific. Threads through this

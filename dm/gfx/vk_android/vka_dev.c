@@ -17,6 +17,13 @@ _Static_assert(VKA_DRV_QCOM == VK_DRIVER_ID_QUALCOMM_PROPRIETARY && VKA_DRV_TURN
 
 // One "[auto] KEY=value because driver_id=N (name)" line for each automatic default by driver this device takes (vka_auto.h), once per run at device creation; a switch
 // that is set (env.txt, the launcher, live control before this point) prints nothing: its value is the player's
+// PEANUTS OPTIMIZED: DM_VK_UBWC_RAWVIEW's default (vka_tex.c rawview_on, the compression control extension above): 0 on Turnip with an Adreno 6xx, 1 elsewhere
+int vka_ubwc_rawview(void) {
+    uint32_t id = V.props.deviceID;
+    int a6xx_turnip = !strncmp(V.props.deviceName, "Turnip", 6) && ((id >> 24) == 6 || (id >= 600 && id < 700));
+    return VKA_ENV("DM_VK_UBWC_RAWVIEW", a6xx_turnip ? 0 : 1);
+}
+
 static void auto_log(const vka_auto_in *in, const char *name) {
     vka_auto_rule r[16]; int n = vka_auto_rules(in, r, 16);
     for (int i = 0; i < n; i++) {
@@ -284,7 +291,10 @@ static int init_once(void) {
     // PEANUTS: VK_EXT_image_compression_control: an image read through a view of another texel layout is made without UBWC (vka_tex.c img_create, rawv): Turnip on a7xx
     // keeps UBWC whatever the image's view formats (ubwc_all_formats_compatible), and a raw R32_UINT view of an A2B10G10R10 target read compressed blocks
     // On for every game (found on Xenoblade Chronicles: Definitive Edition's roads); DM_VK_UBWC_RAWVIEW=0: the device is made as before
-    int x_icc = VKA_ENV("DM_VK_UBWC_RAWVIEW", 1) && has_ext(de, nde, VK_EXT_IMAGE_COMPRESSION_CONTROL_EXTENSION_NAME);
+    // PEANUTS OPTIMIZED: on Turnip with an Adreno 6xx (chip ID 0x06xxxxxx, or gpu_id 6xx) the default is 0: Turnip a6xx turns UBWC off by itself for a format list it
+    // cannot compress compatibly (tu6_mutable_format_list_ubwc_compatible), so the a7xx workaround only made these images uncompressed. Pokémon Shield docked, Adreno
+    // 642L: 23.1 -> 25.7 fps, GPU 34.4 -> 29.6 ms a frame, picture unchanged (2026-12-13). DM_VK_UBWC_RAWVIEW=1 brings the workaround back
+    int x_icc = vka_ubwc_rawview() && has_ext(de, nde, VK_EXT_IMAGE_COMPRESSION_CONTROL_EXTENSION_NAME);
     if (x_icc) dext[ndext++] = VK_EXT_IMAGE_COMPRESSION_CONTROL_EXTENSION_NAME;
     // PEANUTS: VK_EXT_conditional_rendering for render conditions the GPU decides (vka_exec.c "Render conditions", vka_rcgpu.h): only with DM_VK_RC_GPU=1 (restart), so by
     // default the device is made as before and conditions are decided at record time
