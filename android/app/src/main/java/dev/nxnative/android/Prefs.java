@@ -53,7 +53,24 @@ final class Prefs {
     static boolean rumble(Context c, String titleId) { return of(c).getBoolean(gameKey("rumble", titleId), rumble(c)); }
     static void rumble(Context c, String titleId, boolean on) { of(c).edit().putBoolean(gameKey("rumble", titleId), on).commit(); }
     /** Use fast cores (Native.pinThreads): the main screen's default (off: not measured yet, and it may work against the ADPF hint session of vka_perf.c), then each game's own */
-    static boolean pinThreads(Context c) { return of(c).getBoolean("pin_threads", false); }
+    // PEANUTS OPTIMIZED: Use fast cores is on by default on CPUs whose small cores run at 70-80 % of the top clock (Snapdragon 778G: Cortex-A55 1.8 of 2.4 GHz).
+    // There Android left the game's threads on the small cores (a Huawei phone: the main thread ~73 % of its time on them in Pokemon Shield), and placing them
+    // off them gave Zelda BotW about +14 % fps. Elsewhere it stays off, as before; the player's own choice always wins
+    static boolean pinThreads(Context c) { return of(c).getBoolean("pin_threads", fastCoresByDefault()); }
+    private static Boolean fastCoresDefault;
+    static synchronized boolean fastCoresByDefault() {
+        if (fastCoresDefault != null) return fastCoresDefault;
+        long top = 0, low = Long.MAX_VALUE;
+        for (int i = 0; i < 16; i++) {
+            java.io.File f = new java.io.File("/sys/devices/system/cpu/cpu" + i + "/cpufreq/cpuinfo_max_freq");
+            if (!f.exists()) continue;
+            try (java.io.BufferedReader r = new java.io.BufferedReader(new java.io.FileReader(f))) {
+                long k = Long.parseLong(r.readLine().trim()); if (k > top) top = k; if (k < low) low = k;
+            } catch (Exception ignored) {}
+        }
+        fastCoresDefault = top > 0 && low < top && low * 10 >= top * 7 && low * 5 <= top * 4;
+        return fastCoresDefault;
+    }
     static void pinThreadsDefault(Context c, boolean on) { of(c).edit().putBoolean("pin_threads", on).commit(); }
     static boolean pinThreads(Context c, String titleId) { return of(c).getBoolean(gameKey("pin_threads", titleId), pinThreads(c)); }
     static void pinThreads(Context c, String titleId, boolean on) { of(c).edit().putBoolean(gameKey("pin_threads", titleId), on).commit(); }
