@@ -1611,8 +1611,12 @@ public final class MainActivity extends Activity {
     private void start(Game g) {
         // PEANUTS begin: recommend Turnip before a system-driver launch, or warn before a known bad driver build's, each with a one-launch bypass.
         if (GpuDriver.launchesSystem(this, g.titleId) && Readiness.customDriversFit(Prefs.facts(this, Recommend.SYSTEM))) {   // only where a custom driver can load: a Mali, Xclipse or PowerVR GPU has its system driver alone
-            new dev.peanuts.ui.Sheet(this).setTitle("Turnip recommended")
-                    .setMessage("You're about to play with the system GPU driver. We recommend Turnip for better game compatibility and stability."
+            // PEANUTS: Android 12 with a Vulkan 1.1 system driver: the game would run with a black screen, so the notice says so and Turnip is the way (Choose driver downloads one)
+            boolean old12 = android.os.Build.VERSION.SDK_INT < 33 && Readiness.systemBelow13(Prefs.facts(this, Recommend.SYSTEM));
+            new dev.peanuts.ui.Sheet(this).setTitle(old12 ? "Turnip needed on Android 12" : "Turnip recommended")
+                    .setMessage((old12 ? "This phone's own GPU driver has Vulkan 1.1, and games need Vulkan 1.3: with it the game runs but the screen stays black.\n\n"
+                            + "Choose driver, then download a Turnip driver (any recent build) and pick it for this game or for every game. Turnip runs games on Android 12."
+                            : "You're about to play with the system GPU driver. We recommend Turnip for better game compatibility and stability.")
                             + (GpuDriver.selected(this, g.titleId) != null ? "\n\nAn extra driver setting is forcing the system driver. Change that setting to use your selected driver." : ""))
                     .setPositiveButton("Choose driver", (d, w) -> {
                         gameSettings(g);

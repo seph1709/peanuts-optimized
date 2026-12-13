@@ -271,6 +271,14 @@ final class Readiness {
         try { return Long.decode(v.trim()) == VENDOR_QUALCOMM; } catch (NumberFormatException e) { return true; }
     }
 
+    // PEANUTS begin: Android 12 (API 31/32): the phone's own driver there is often Vulkan 1.1, which cannot run a game (no picture). True when the stored system facts
+    // say the driver is below 1.3; unknown (no facts): false, so the usual notice shows
+    static boolean systemBelow13(Map<String, String> f) {
+        String v = f == null ? null : f.get("vk.api");
+        return v != null && !v.isEmpty() && compare(v, "1.3") < 0;
+    }
+    // PEANUTS end
+
     /**
      * The system driver in a few words for a page's state chip (Game settings), from the facts the launcher keeps (driver.id, driver.version): Qualcomm's own driver with
      * the version it shows in its build string (driverVersion 512.842.44 reads 842.44), Mesa Turnip with its Mesa version; null for another driver (the caller says "System driver")
