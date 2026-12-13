@@ -38,6 +38,7 @@ final class DriverFetch {
     /** The one list of driver repositories: { GitHub owner/name, label } */
     static final String[][] REPOS = {
         {"MrPurple666/purple-turnip", "Mr. Purple Turnip"},
+        {"seph1709/turnip-a6xx-ubwc", "seph1709 Turnip UBWC"},   // PEANUTS: Adreno 6xx/7xx Turnip that keeps compression on storage images
         {"K11MCH1/AdrenoToolsDrivers", "KIMCHI Turnip"},
         {"whitebelyash/freedreno_turnip-CI", "whitebelyash Turnip CI"},
         {"Weab-chan/freedreno_turnip-CI", "Weab-chan Freedreno CI"},
