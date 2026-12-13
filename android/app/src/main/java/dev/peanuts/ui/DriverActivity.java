@@ -529,8 +529,76 @@ public final class DriverActivity extends Activity {
         }, "peanuts-driver-releases").start();
     }
 
-    /** A source's releases with .zip files, newest first (GitHub's order); network, off the main thread */
+    /** GitHub's API answer when a phone's (its network's) 60 requests an hour are used up */
+    private static final String LIMIT = "GitHub's limit for this hour is reached";
+
+    /**
+     * A source's releases with .zip files, newest first (GitHub's order); network, off the main thread. PEANUTS OPTIMIZED: when the API's hourly limit is reached
+     * (60 requests an hour for a network without a GitHub login: a few visits to the sources use it up), the same list is read from the release pages instead
+     */
     static List<Release> releases(String repo) throws Exception {
+        try { return releasesApi(repo); }
+        catch (IOException e) {
+            if (!LIMIT.equals(e.getMessage())) throw e;
+            Log.i(TAG, "driver releases " + repo + ": API limit, reading the release pages");
+            return releasesWeb(repo);
+        }
+    }
+
+    // PEANUTS OPTIMIZED begin: the release pages, which the API's hourly limit does not count: releases.atom (tag, title, date, notes, newest first), then each
+    // release's file list (expanded_assets/<tag>: the .zip links and their sizes). The first WEB_MAX releases only, as a source's page shows a few at first
+    private static final int WEB_MAX = 10;
+    private static final java.util.regex.Pattern ENTRY = java.util.regex.Pattern.compile("<entry>(.*?)</entry>", java.util.regex.Pattern.DOTALL),
+            ASSET = java.util.regex.Pattern.compile("href=\"(/[^\"]+/releases/download/[^\"]+)\""),
+            SIZE = java.util.regex.Pattern.compile(">\\s*([0-9][0-9.,]*)\\s*(Bytes|KB|MB|GB)\\s*<");
+
+    static List<Release> releasesWeb(String repo) throws Exception {
+        List<Release> out = new ArrayList<>();
+        java.util.regex.Matcher e = ENTRY.matcher(page("https://github.com/" + repo + "/releases.atom", "application/atom+xml"));
+        for (int n = 0; e.find() && n < WEB_MAX; n++) {
+            String x = e.group(1), id = tagText(x, "id"), tag = id.substring(id.lastIndexOf('/') + 1);
+            if (tag.isEmpty()) continue;
+            String name = unescape(tagText(x, "title")).trim(), notes = android.text.Html.fromHtml(unescape(tagText(x, "content")), android.text.Html.FROM_HTML_MODE_COMPACT).toString().trim();
+            String title = name.isEmpty() ? tag : name;
+            if (!title.contains(" ")) title = title.replaceAll("(?i)(\\.adpkg)?(\\.zip)?$", "").replace('_', ' ');
+            Release r = new Release(title, tagText(x, "updated"), notes, false);
+            String files = page("https://github.com/" + repo + "/releases/expanded_assets/" + java.net.URLEncoder.encode(tag, "UTF-8").replace("+", "%20"), "text/html");
+            java.util.regex.Matcher a = ASSET.matcher(files);
+            while (a.find()) {
+                String path = a.group(1), file = java.net.URLDecoder.decode(path.substring(path.lastIndexOf('/') + 1), "UTF-8");
+                if (!file.toLowerCase(Locale.ROOT).endsWith(".zip")) continue;
+                java.util.regex.Matcher z = SIZE.matcher(files.substring(a.end(), Math.min(files.length(), a.end() + 4000)));
+                r.assets.add(new Asset(file, "https://github.com" + path, z.find() ? bytes(z.group(1), z.group(2)) : 0));
+            }
+            if (r.assets.isEmpty()) continue;
+            List<String> names = new ArrayList<>();
+            for (Asset s : r.assets) names.add(s.name);
+            for (Asset s : r.assets) s.gpus = DriverMatch.forFile(s.name, names, r.title + " " + tag, notes, repo);
+            out.add(r);
+        }
+        return out;
+    }
+
+    private static String page(String url, String accept) throws IOException {
+        HttpsURLConnection c = open(url, accept);
+        try (InputStream in = c.getInputStream()) { return new String(dev.nxnative.android.Streams.readAll(in), StandardCharsets.UTF_8); }
+        finally { c.disconnect(); }
+    }
+
+    private static String tagText(String x, String tag) {
+        int a = x.indexOf("<" + tag), b = a < 0 ? -1 : x.indexOf('>', a), c = b < 0 ? -1 : x.indexOf("</" + tag + ">", b);
+        return c < 0 ? "" : x.substring(b + 1, c).trim();
+    }
+
+    private static String unescape(String s) { return s.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&#39;", "'").replace("&amp;", "&"); }
+
+    private static long bytes(String n, String unit) {
+        double v; try { v = Double.parseDouble(n.replace(",", "")); } catch (NumberFormatException e) { return 0; }
+        return (long) (v * (unit.equals("GB") ? 1L << 30 : unit.equals("MB") ? 1L << 20 : unit.equals("KB") ? 1L << 10 : 1));
+    }
+    // PEANUTS OPTIMIZED end
+
+    static List<Release> releasesApi(String repo) throws Exception {
         HttpsURLConnection c = open("https://api.github.com/repos/" + repo + "/releases?per_page=30", "application/vnd.github+json");
         String body;
         try (InputStream in = c.getInputStream()) { body = new String(dev.nxnative.android.Streams.readAll(in), StandardCharsets.UTF_8); }
@@ -569,7 +637,7 @@ public final class DriverActivity extends Activity {
         c.setReadTimeout(30000);
         c.setInstanceFollowRedirects(true);   // a release file redirects to GitHub's storage (https to https)
         int code = c.getResponseCode();
-        if (code == 403 || code == 429) { c.disconnect(); throw new IOException("GitHub's limit for this hour is reached"); }
+        if (code == 403 || code == 429) { c.disconnect(); throw new IOException(LIMIT); }
         if (code != 200) { c.disconnect(); throw new IOException("GitHub answered " + code); }
         return c;
     }
