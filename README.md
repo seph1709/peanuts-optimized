@@ -1,6 +1,18 @@
 # Peanuts Optimized
 
-A fork of [Peanuts Native](https://github.com/igawa6/peanuts-native) (0.2.1) by seph1709:
+A fork of [Peanuts Native](https://github.com/igawa6/peanuts-native) (0.2.1) by seph1709.
+
+## Download
+
+**[⬇ Download Peanuts Optimized (APK)](https://github.com/seph1709/peanuts-optimized/releases/latest/download/PeanutsOptimized.apk)**: Android 12 or newer, arm64.
+
+1. Open the link on your phone, then open the downloaded file and allow installing from your browser if Android asks.
+2. In the app, go to Settings › GPU driver › Download and pick **seph1709 Turnip UBWC** (Snapdragon/Adreno 6xx or 7xx phones). On Android 12 a Turnip driver is required: the phone's own driver usually cannot draw games there.
+3. Add your games as in Peanuts Native (its guide is below).
+
+All releases: [Releases](https://github.com/seph1709/peanuts-optimized/releases). The driver alone: [turnip-a6xx-ubwc](https://github.com/seph1709/turnip-a6xx-ubwc/releases/latest).
+
+## What it changes
 
 - **Android 12 runs games**: the Android 13 block is gone; a Vulkan 1.1 loader is asked for a Vulkan 1.3 instance, so a Turnip driver runs games on Android 12. When the phone's own driver is too old, the start notice says "Turnip needed on Android 12" and opens the driver page.
 - **seph1709 Turnip UBWC** in the driver download list ([turnip-a6xx-ubwc](https://github.com/seph1709/turnip-a6xx-ubwc)): Turnip for Adreno 6xx/7xx with compression kept on, about +10-15% fps in Pokémon Shield and Scarlet on an Adreno 642L.
