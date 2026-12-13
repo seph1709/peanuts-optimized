@@ -222,10 +222,6 @@ int vka_swap_rb(void) {
 static void rot_copy(VkCommandBuffer cb, unsigned k, uint32_t idx, vka_img *im, int ok, int cx, int cy, int cw, int ch, int dx, int dy, int dw, int dh, int linear) {
     if (!rot_ready(g_swap_fmt)) return;
     vka_img_barrier(cb, g_simg[idx], VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
-    VkRenderingAttachmentInfo ca = {VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO, .imageView = g_sview[idx], .imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-        .loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR, .storeOp = VK_ATTACHMENT_STORE_OP_STORE, .clearValue = {.color = {{0, 0, 0, 1}}}};
-    VkRenderingInfo ri = {VK_STRUCTURE_TYPE_RENDERING_INFO, .renderArea = {{0, 0}, g_ext}, .layerCount = 1, .colorAttachmentCount = 1, .pColorAttachments = &ca};
-    vk.vkCmdBeginRendering(cb, &ri);
     static const VkComponentMapping swz_rb = {
         .r = VK_COMPONENT_SWIZZLE_B,
         .g = VK_COMPONENT_SWIZZLE_G,
@@ -233,6 +229,13 @@ static void rot_copy(VkCommandBuffer cb, unsigned k, uint32_t idx, vka_img *im, 
         .a = VK_COMPONENT_SWIZZLE_A
     };
     VkImageView view = ok ? vka_view(im, g_pfmt ? g_pfmt : raw_unorm_twin(im->f.vk), VK_IMAGE_VIEW_TYPE_2D, VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1, vka_swap_rb() ? &swz_rb : NULL) : VK_NULL_HANDLE;
+    // PEANUTS: DM_VK_PRESENT_BARS (live, default 1): with a picture to draw, only the bars around it are cleared (vkCmdClearAttachments below) instead of the
+    // whole swapchain image: on Turnip a full clear of a 1200x2652 panel image cost ~1.0 ms of GPU a present (sysmem clear), the picture overwrites the rest
+    int bars = view && VKA_ENV("DM_VK_PRESENT_BARS", 1);
+    VkRenderingAttachmentInfo ca = {VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO, .imageView = g_sview[idx], .imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+        .loadOp = bars ? VK_ATTACHMENT_LOAD_OP_DONT_CARE : VK_ATTACHMENT_LOAD_OP_CLEAR, .storeOp = VK_ATTACHMENT_STORE_OP_STORE, .clearValue = {.color = {{0, 0, 0, 1}}}};
+    VkRenderingInfo ri = {VK_STRUCTURE_TYPE_RENDERING_INFO, .renderArea = {{0, 0}, g_ext}, .layerCount = 1, .colorAttachmentCount = 1, .pColorAttachments = &ca};
+    vk.vkCmdBeginRendering(cb, &ri);
     if (view) {
         VkDescriptorImageInfo ii = {g_rot.samp[linear && !VKA_ENV("DM_VK_PRESENT_NEAREST", 0)], view, VK_IMAGE_LAYOUT_GENERAL};   // DM_VK_PRESENT_NEAREST: the launcher's Upscaler, nearest neighbor
         VkWriteDescriptorSet w = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = g_rot.set[k], .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .pImageInfo = &ii};
@@ -252,6 +255,20 @@ static void rot_copy(VkCommandBuffer cb, unsigned k, uint32_t idx, vka_img *im, 
         if (vka_present_origin_ll()) { sv = -sv; ov = (cy + ch) / th; }   // PEANUTS: the window's origin
         float pc[6] = {su * a, su * b, sv * c, sv * d, ou + su * e, ov + sv * f};
         VkRect2D sc = {{0, 0}, g_ext};
+        if (bars) {   // PEANUTS: DM_VK_PRESENT_BARS: the swapchain image less the picture's viewport (the pixels the draw does not cover)
+            int32_t X = (int32_t)g_ext.width, Y = (int32_t)g_ext.height;
+            // (a pixel is drawn when its centre is inside the viewport: the drawn columns are [ceil(x - 0.5), ceil(x + w - 0.5)))
+            int32_t x0 = (int32_t)ceilf(v.x - 0.5f), y0 = (int32_t)ceilf(v.y - 0.5f), x1 = (int32_t)ceilf(v.x + v.width - 0.5f), y1 = (int32_t)ceilf(v.y + v.height - 0.5f);
+            if (x0 < 0) x0 = 0; if (y0 < 0) y0 = 0; if (x1 > X) x1 = X; if (y1 > Y) y1 = Y;
+            if (x0 > x1) x0 = x1; if (y0 > y1) y0 = y1;
+            VkClearRect cr[4]; uint32_t ncr = 0;
+            if (y0 > 0) cr[ncr++] = (VkClearRect){{{0, 0}, {(uint32_t)X, (uint32_t)y0}}, 0, 1};
+            if (y1 < Y) cr[ncr++] = (VkClearRect){{{0, y1}, {(uint32_t)X, (uint32_t)(Y - y1)}}, 0, 1};
+            if (x0 > 0 && y1 > y0) cr[ncr++] = (VkClearRect){{{0, y0}, {(uint32_t)x0, (uint32_t)(y1 - y0)}}, 0, 1};
+            if (x1 < X && y1 > y0) cr[ncr++] = (VkClearRect){{{x1, y0}, {(uint32_t)(X - x1), (uint32_t)(y1 - y0)}}, 0, 1};
+            VkClearAttachment clr = {VK_IMAGE_ASPECT_COLOR_BIT, 0, {.color = {{0, 0, 0, 1}}}};
+            if (ncr) vk.vkCmdClearAttachments(cb, 1, &clr, ncr, cr);
+        }
         rk.vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, g_rot.pipe);
         rk.vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, g_rot.lay, 0, 1, &g_rot.set[k], 0, NULL);
         rk.vkCmdPushConstants(cb, g_rot.lay, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof pc, pc);
