@@ -36,6 +36,7 @@ too.
 
 - Android 12 is no longer blocked: games run there with a Turnip driver.
 - Adreno 6xx with Turnip: about 11–15% more fps, because images are no longer forced uncompressed (Pokémon Shield docked: 23 → 26.7 fps on an Adreno 642L).
+- Phones whose small cores run at 75% of the big ones (Snapdragon 778G and similar): the game no longer runs on the small cores (Zelda: Breath of the Wild 19.6 → 22.3 fps).
 - [seph1709 Turnip UBWC](https://github.com/seph1709/turnip-a6xx-ubwc) is in the driver list, about 10–15% faster on Adreno 6xx/7xx.
 - The driver list still loads when GitHub's hourly limit is reached.
 - Pokémon Shield: the crowd in the opening no longer flickers.
