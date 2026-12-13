@@ -15,7 +15,7 @@ All releases: [Releases](https://github.com/seph1709/peanuts-optimized/releases)
 ## What it changes
 
 - **Android 12 runs games**: the Android 13 block is gone; a Vulkan 1.1 loader is asked for a Vulkan 1.3 instance, so a Turnip driver runs games on Android 12. When the phone's own driver is too old, the start notice says "Turnip needed on Android 12" and opens the driver page.
-- **seph1709 Turnip UBWC** in the driver download list ([turnip-a6xx-ubwc](https://github.com/seph1709/turnip-a6xx-ubwc)): Turnip for Adreno 6xx/7xx with compression kept on, about +10-15% fps in Pokémon Shield and Scarlet on an Adreno 642L.
+- **seph1709 Turnip UBWC** in the driver download list ([turnip-a6xx-ubwc](https://github.com/seph1709/turnip-a6xx-ubwc)): Turnip for Adreno 6xx/7xx with compression kept on, about +10-15% fps in some Switch games on an Adreno 642L.
 - The rotated present clears only the letterbox bars.
 
 All credit for Peanuts Native goes to its authors; their README follows.
