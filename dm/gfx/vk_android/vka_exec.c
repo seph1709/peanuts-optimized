@@ -1926,10 +1926,16 @@ static void memu_scan(const uint8_t *p) {
     memu_walk(p, MEMU_MESH);
     vka_memu_batch(MEMU_END, NULL, NULL, NULL, 0, 0);
 }
+// PEANUTS: the look-ahead starts at the game's first mesh draw (DM_VK_MESH_LAZY, default 1). Games without mesh draws (most Switch games) paid a walk over the
+// commands ahead at every submission for nothing (Pokemon Shield: memu_walk 7% of the replay thread). The first mesh draw takes the path an unseen mesh draw always
+// took (a scan from it; with passes on, its pass split once), then the look-ahead runs as before
+static int g_memu_seen = -1;
 static void memu_before_draw(const uint8_t *p, const p_draw *d) {
     if (!vka_memu_on()) return;
-    if (g_memu_sub != g_n_sub) { g_memu_sub = g_n_sub; g_memu_cover = 0; }
     int mesh = d && d->prim == NVN_PRIM_MESH;
+    if (g_memu_seen < 0) g_memu_seen = !VKA_ENV("DM_VK_MESH_LAZY", 1);
+    if (!g_memu_seen) { if (!mesh) return; g_memu_seen = 1; VLOG("mesh draws: the first one met, the look-ahead for mesh draws starts here"); }
+    if (g_memu_sub != g_n_sub) { g_memu_sub = g_n_sub; g_memu_cover = 0; }
     if (!vka_rp_on()) { if (!g_memu_cover || (mesh && !vka_memu_has(p))) memu_scan(p); }
     else if (mesh && !vka_memu_has(p)) { vka_rp_end(); vka_memu_n_splits++; memu_scan(p); }
     vka_memu_cur(p);   // (after the look-ahead: the next entry of this record in the batch, which moves past it; a record met twice in one look-ahead has an entry per meeting)

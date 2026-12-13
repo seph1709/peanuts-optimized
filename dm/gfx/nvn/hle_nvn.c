@@ -1253,7 +1253,24 @@ NVN_NOPROTO(nvnSyncCreateGLSync, int32_t, const NVNsync *s, uint64_t *glsync) {
 // PEANUTS end
 NVN(nvnSyncSetDebugLabel, void, NVNsync *s, const char *l) { (void)s; (void)l; }
 // Fence = "all commands previously submitted to the queue have completed": record the fence value of the most recent submit
-NVN(nvnQueueFenceSync, void, NVNqueue *q, NVNsync *s, NVNsyncCondition c, int f) { (void)q; (void)c; (void)f; ((sync_t *)s)->fenced = 1; ((sync_t *)s)->fence = mtl_last_fence(); }
+// turnip-lab DM_SYNC_WHY=1: per blocking SyncWait, how many presents old its fence is (ring fence -> present count at FenceSync), the time blocked by age; a line every 300 presents
+static _Atomic uint64_t g_sw_pres; static uint64_t g_sw_ring_f[512], g_sw_ring_p[512]; static _Atomic uint32_t g_sw_ri;
+static uint64_t g_sw_n[6], g_sw_ns[6], g_sw_fs_per_frame; static int g_sw_on = -1;
+static int g_sa_on = -1;
+static int sa_on(void) { if (g_sa_on < 0) { const char *e = getenv("DM_SYNC_AHEAD"); g_sa_on = e ? atoi(e) : 0; } return g_sa_on; }
+static int sw_on(void) { if (g_sw_on < 0) { const char *e = getenv("DM_SYNC_WHY"); g_sw_on = e && atoi(e); } return g_sw_on || sa_on(); }
+static int sw_log_on(void) { sw_on(); return g_sw_on; }
+static void sw_fence(uint64_t f) { if (!sw_on()) return; uint32_t i = atomic_fetch_add(&g_sw_ri, 1) & 511; g_sw_ring_f[i] = f; g_sw_ring_p[i] = atomic_load(&g_sw_pres); g_sw_fs_per_frame++; }
+static int sw_age(uint64_t f) { uint64_t now = atomic_load(&g_sw_pres); for (int k = 0; k < 512; k++) { uint32_t i = (atomic_load(&g_sw_ri) - 1 - k) & 511; if (g_sw_ring_f[i] == f) { uint64_t a = now - g_sw_ring_p[i]; return a > 4 ? 4 : (int)a; } } return 5; }
+static void sw_present(void) {
+    if (!sw_on()) return; uint64_t p = atomic_fetch_add(&g_sw_pres, 1) + 1;
+    if (p % 300 || !sw_log_on()) return;
+    LOG("[syncwhy] up to present %llu, a frame: FenceSync %.1f; blocking SyncWaits by fence age (presents since FenceSync) n/ms a frame: 0 %.2f/%.2f, 1 %.2f/%.2f, 2 %.2f/%.2f, 3 %.2f/%.2f, 4+ %.2f/%.2f, unknown %.2f/%.2f",
+        (unsigned long long)p, g_sw_fs_per_frame / 300.0,
+        g_sw_n[0] / 300.0, g_sw_ns[0] / 3e8, g_sw_n[1] / 300.0, g_sw_ns[1] / 3e8, g_sw_n[2] / 300.0, g_sw_ns[2] / 3e8, g_sw_n[3] / 300.0, g_sw_ns[3] / 3e8, g_sw_n[4] / 300.0, g_sw_ns[4] / 3e8, g_sw_n[5] / 300.0, g_sw_ns[5] / 3e8);
+    memset(g_sw_n, 0, sizeof g_sw_n); memset(g_sw_ns, 0, sizeof g_sw_ns); g_sw_fs_per_frame = 0;
+}
+NVN(nvnQueueFenceSync, void, NVNqueue *q, NVNsync *s, NVNsyncCondition c, int f) { (void)q; (void)c; (void)f; ((sync_t *)s)->fenced = 1; ((sync_t *)s)->fence = mtl_last_fence(); sw_fence(((sync_t *)s)->fence); }
 // A sync object that was never fenced waits until timeout, as on a real device; a fenced one is released only after the GPU has actually completed up to that fence value
 // A GPU-side wait on a sync: the host has a single Metal queue that executes submissions in order, so commands before the fence are always done first and nothing needs waiting. A sync not fenced yet (fenced later by another thread) is not waited for here; logged once
 // The Android replay (vka_worker.c) orders the queue's later work after the fence's submission; a sync not fenced yet passes at once, as a snapshot of nothing to wait for (the
@@ -1288,8 +1305,21 @@ NVN(nvnSyncWait, NVNsyncWaitResult, const NVNsync *s, uint64_t timeout) {
     if (!o->fenced) { atomic_fetch_add_explicit(&nvn_sync_wait_n[3], 1, memory_order_relaxed); return NVN_SYNC_WAIT_RESULT_ALREADY_SIGNALED; }   // PEANUTS(upstream-candidate)
     if (o->fenced == 3) return nvn_gl_sync_wait(o->fence, timeout) ? NVN_SYNC_WAIT_RESULT_CONDITION_SATISFIED : NVN_SYNC_WAIT_RESULT_TIMEOUT_EXPIRED;   // PEANUTS: a GL fence (GL interop)
     int (*w)(uint64_t, uint64_t) = o->fenced == 2 ? mtl_wait_acq : mtl_wait;
+    // turnip-lab DM_SYNC_AHEAD=1: a wait on the newest frame's fence (age 1) waits instead for the latest fence of the frame before it, so the game
+    // runs one more frame ahead of the GPU (CPU and GPU overlap instead of taking turns). Experiment: data the GPU still reads may be rewritten
+    if (o->fenced == 1 && sa_on() && sw_age(o->fence) == 1) {
+        uint64_t now = atomic_load(&g_sw_pres), f2 = 0;
+        for (int k = 0; k < 512; k++) { uint32_t i = (atomic_load(&g_sw_ri) - 1 - k) & 511; if (now - g_sw_ring_p[i] >= 2 && g_sw_ring_f[i] && g_sw_ring_f[i] < o->fence) { f2 = g_sw_ring_f[i]; break; } }
+        if (f2) {
+            static uint64_t sa_n; if (++sa_n % 600 == 1) LOG("[syncahead] wait %llu: fence %llu -> %llu (one frame earlier)", (unsigned long long)sa_n, (unsigned long long)o->fence, (unsigned long long)f2);
+            uint64_t t0 = now_ns(); int ok = w(f2, timeout); atomic_fetch_add(&g_sync_ns, now_ns() - t0);
+            if (sw_log_on()) { g_sw_n[1]++; g_sw_ns[1] += now_ns() - t0; }
+            return ok ? NVN_SYNC_WAIT_RESULT_CONDITION_SATISFIED : NVN_SYNC_WAIT_RESULT_TIMEOUT_EXPIRED;
+        }
+    }
     if (w(o->fence, 0)) { atomic_fetch_add_explicit(&nvn_sync_wait_n[0], 1, memory_order_relaxed); return NVN_SYNC_WAIT_RESULT_ALREADY_SIGNALED; }
     uint64_t t0 = now_ns(); int ok = w(o->fence, timeout); atomic_fetch_add(&g_sync_ns, now_ns() - t0);   // the frame's blocked SyncWait time (@sync_ms)
+    if (sw_log_on() && o->fenced == 1) { int a = sw_age(o->fence); g_sw_n[a]++; g_sw_ns[a] += now_ns() - t0; }
     atomic_fetch_add_explicit(&nvn_sync_wait_n[ok ? 1 : 2], 1, memory_order_relaxed);
     return ok ? NVN_SYNC_WAIT_RESULT_CONDITION_SATISFIED : NVN_SYNC_WAIT_RESULT_TIMEOUT_EXPIRED;
 }
@@ -2614,7 +2644,7 @@ static const int *present_crop(const int win[4], int tw, int th, int lc[4]) {
     return lc;
 }
 NVN(nvnQueuePresentTexture, void, NVNqueue *q, NVNwindow *w, int idx) {
-    (void)q; win_t *o = (win_t *)w; o->presents++;
+    (void)q; win_t *o = (win_t *)w; o->presents++; sw_present();
     if (o->presents == 1 || o->presents == 60 || o->presents == 300) pc_log(o->presents);
     shp_report(o->presents);   // (DM_MEM_FILEBACK; the per-pool lines stop at 8, then every 64th)
     dm_fps_lock_tick(); dm_ue_cvar_tick();
