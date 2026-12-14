@@ -1300,6 +1300,7 @@ static _Atomic uint64_t g_sync_ns;
 // SyncWait's answers by kind, and QueueFinish calls, for diagnostics (vka_draw.c, DM_VK_DISP_OBJ): [0] already signaled, [1] satisfied after a wait, [2] timed out on a fenced
 // sync, [3] a sync never fenced (already signaled at once), [4] QueueFinish   // PEANUTS(upstream-candidate)
 _Atomic uint64_t nvn_sync_wait_n[5];
+int vka_tl_on(void); void vka_tl(const char *ev, unsigned long long a, uint64_t t0, uint64_t t1);   // PEANUTS OPTIMIZED: DM_TIMELINE (vka_dev.c)
 NVN(nvnSyncWait, NVNsyncWaitResult, const NVNsync *s, uint64_t timeout) {
     const sync_t *o = (const sync_t *)s;
     if (!o->fenced) { atomic_fetch_add_explicit(&nvn_sync_wait_n[3], 1, memory_order_relaxed); return NVN_SYNC_WAIT_RESULT_ALREADY_SIGNALED; }   // PEANUTS(upstream-candidate)
@@ -1313,12 +1314,14 @@ NVN(nvnSyncWait, NVNsyncWaitResult, const NVNsync *s, uint64_t timeout) {
         if (f2) {
             static uint64_t sa_n; if (++sa_n % 600 == 1) LOG("[syncahead] wait %llu: fence %llu -> %llu (one frame earlier)", (unsigned long long)sa_n, (unsigned long long)o->fence, (unsigned long long)f2);
             uint64_t t0 = now_ns(); int ok = w(f2, timeout); atomic_fetch_add(&g_sync_ns, now_ns() - t0);
+            if (vka_tl_on()) vka_tl("gwait2", f2, t0, now_ns());   // PEANUTS OPTIMIZED: DM_TIMELINE
             if (sw_log_on()) { g_sw_n[1]++; g_sw_ns[1] += now_ns() - t0; }
             return ok ? NVN_SYNC_WAIT_RESULT_CONDITION_SATISFIED : NVN_SYNC_WAIT_RESULT_TIMEOUT_EXPIRED;
         }
     }
     if (w(o->fence, 0)) { atomic_fetch_add_explicit(&nvn_sync_wait_n[0], 1, memory_order_relaxed); return NVN_SYNC_WAIT_RESULT_ALREADY_SIGNALED; }
     uint64_t t0 = now_ns(); int ok = w(o->fence, timeout); atomic_fetch_add(&g_sync_ns, now_ns() - t0);   // the frame's blocked SyncWait time (@sync_ms)
+    if (vka_tl_on()) vka_tl("gwait", o->fence, t0, now_ns());   // PEANUTS OPTIMIZED: DM_TIMELINE, a blocked wait (age: the fence against the newest)
     if (sw_log_on() && o->fenced == 1) { int a = sw_age(o->fence); g_sw_n[a]++; g_sw_ns[a] += now_ns() - t0; }
     atomic_fetch_add_explicit(&nvn_sync_wait_n[ok ? 1 : 2], 1, memory_order_relaxed);
     return ok ? NVN_SYNC_WAIT_RESULT_CONDITION_SATISFIED : NVN_SYNC_WAIT_RESULT_TIMEOUT_EXPIRED;
@@ -2027,6 +2030,7 @@ NVN(nvnQueueSubmitCommands, void, NVNqueue *q, int n, const NVNcommandHandle *h)
     mtl_sub_commit();
     pthread_mutex_unlock(&g_sub_mu);
     uint64_t dw = now_ns() - t0;
+    if (vka_tl_on()) vka_tl("gsub", (unsigned long long)n, t0, t0 + dw);   // PEANUTS OPTIMIZED: DM_TIMELINE
     atomic_fetch_add(&g_nvn_ns, dw); atomic_fetch_add(&g_sub_wall_ns, dw);
     uint64_t i1, y1; thr_counts(&i1, &y1); uint64_t dc = plat_clock_ns(CLOCK_THREAD_CPUTIME_ID) - c0, di = i1 - i0;
     atomic_fetch_add(&g_cum_sub_cyc, y1 - y0); atomic_fetch_add(&g_cum_sub_sys_ns, thr_sys_ns() - s0); atomic_fetch_add(&g_cum_sub_wall_ns, dw);
@@ -2154,6 +2158,7 @@ __attribute__((weak)) uint64_t mtl_acquire_fence(uint64_t presented) { (void)pre
 NVN(nvnWindowAcquireTexture, NVNwindowAcquireTextureResult, NVNwindow *w, NVNsync *s, int *idx) {
     win_t *o = (win_t *)w;
     *idx = o->ntex ? o->next++ % o->ntex : 0;
+    uint64_t tl_a0 = now_ns();   // PEANUTS OPTIMIZED: DM_TIMELINE
     // Vsync blocks here (real-device NVN: when all textures in the swapchain are waiting for display, wait for the next one to be released), not in present -- the game often calls present while holding a lock
     uint64_t at = *idx < 4 ? o->avail[*idx] : 0, now = dm_detclock_enabled() ? guest_ns() : now_ns(), wait = at > now ? at - now : 0, pace_ns = 0;
     if (!dm_detclock_enabled()) {   // Register the acquire thread as a time-constraint thread (no longer registered only when it "arrived early": it must also declare itself when it is constantly behind in the hot state)
@@ -2178,7 +2183,9 @@ NVN(nvnWindowAcquireTexture, NVNwindowAcquireTextureResult, NVNwindow *w, NVNsyn
     g_acq_wait_ns += wait; trow(g_frame, "@late_ms", wait ? (now_ns() - at) / 1e6 : 0);
     // The previous present of this texture has not yet been processed by the present thread (display cannot keep up, a whole swapchain round behind): wait for it to be returned, then hand it to the game to draw
     uint64_t tk = *idx < 4 ? o->ticket[*idx] : 0;
+    uint64_t tl_a1 = now_ns();
     if (tk) { uint64_t w0 = now_ns(); mtl_present_wait(tk); g_pq_wait_ns += now_ns() - w0; }
+    if (vka_tl_on()) { vka_tl("gacq", (unsigned long long)*idx, tl_a0, tl_a1); if (tk) vka_tl("gacqpq", tk, tl_a1, now_ns()); }   // PEANUTS OPTIMIZED: DM_TIMELINE, pacing + ring wait, then the wait for the texture's previous present
     if (dm_thread_native_wait) dm_thread_native_wait(0);   // PEANUTS
     if (s) { ((sync_t *)s)->fenced = 2; ((sync_t *)s)->fence = mtl_acquire_fence(*idx < 4 ? o->pfence[*idx] : 0); }   // The swapchain texture becomes available once the graphics layer says (mtl_acquire_fence) (fenced 2: an acquire sync, for the wait ledger)
     if (!g_fs_start) { g_fs_start = now_ns(); g_fs_wait = pace_ns; }   // the frame starts when the first acquire after a present returns: on a display-link tick when on time
@@ -2645,6 +2652,7 @@ static const int *present_crop(const int win[4], int tw, int th, int lc[4]) {
 }
 NVN(nvnQueuePresentTexture, void, NVNqueue *q, NVNwindow *w, int idx) {
     (void)q; win_t *o = (win_t *)w; o->presents++; sw_present();
+    if (vka_tl_on()) { uint64_t tn = now_ns(); vka_tl("gpres", o->presents, tn, tn); }   // PEANUTS OPTIMIZED: DM_TIMELINE
     if (o->presents == 1 || o->presents == 60 || o->presents == 300) pc_log(o->presents);
     shp_report(o->presents);   // (DM_MEM_FILEBACK; the per-pool lines stop at 8, then every 64th)
     dm_fps_lock_tick(); dm_ue_cvar_tick();

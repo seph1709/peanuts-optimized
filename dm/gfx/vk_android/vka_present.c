@@ -974,6 +974,7 @@ static int present_one(const pq_item *it) {
     uint32_t idx; uint64_t t0 = now_ns();
     VkResult r = vk.vkAcquireNextImageKHR(V.dev, g_swap, 1000000000ull, g_fr[k].acq, VK_NULL_HANDLE, &idx);
     uint64_t acq_dt = now_ns() - t0;
+    if (vka_tl_on()) vka_tl("hacq", idx, t0, t0 + acq_dt);   // PEANUTS OPTIMIZED: DM_TIMELINE
     g_drawable_ns += acq_dt;
     g_fg_acq_ns += acq_dt;   // PEANUTS(upstream-candidate): per-game-frame swapchain acquire wait
     if (r == VK_ERROR_OUT_OF_DATE_KHR) { g_recreate = 1; vka_tex_drop(im); return 0; }
@@ -1152,7 +1153,7 @@ static int present_one(const pq_item *it) {
                         pt.presentID, (unsigned long long)now_ns(), (unsigned long long)want, (unsigned long long)grid,
                         (unsigned long long)g_panel.period, (unsigned long long)period, (unsigned long long)(th1 - th0),
                         (unsigned long long)atomic_load_explicit(&g_presentation_deadline, memory_order_relaxed));
-        pr = vk.vkQueuePresentKHR(V.q, &pi);
+        { uint64_t tp0 = now_ns(); pr = vk.vkQueuePresentKHR(V.q, &pi); if (vka_tl_on()) vka_tl("hpres", pt.presentID, tp0, now_ns()); }   // PEANUTS OPTIMIZED: DM_TIMELINE
         if (trace) VLOG("present trace return id=%u at=%llu result=%d", pt.presentID, (unsigned long long)now_ns(), pr);
     }
     vka_qhold_add(0, th1 - th0); vka_qhold_add(1, now_ns() - th1);

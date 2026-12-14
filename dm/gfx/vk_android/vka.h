@@ -220,6 +220,7 @@ void vka_tex_slot_counts(uint64_t *writes, uint64_t *changes);   // vka_tex.c: p
 void vka_qtrace(int kind, uint64_t q, uint64_t fence, uint64_t x, uint32_t a, uint32_t b, uint32_t c, uint32_t d, const volatile void *w);
 int vka_qtrace_on(void);
 void vka_qtrace_dump(void);
+int vka_tl_init(void); int vka_tl_on(void); void vka_tl(const char *ev, unsigned long long a, uint64_t t0, uint64_t t1); int64_t vka_tl_gpu_off(double ns_per_tick);   // PEANUTS OPTIMIZED: DM_TIMELINE (vka_dev.c)
 void vka_after(uint64_t fence, void (*fn)(void *), void *arg);   // deferred destruction: fn(arg) once fence is done
 
 // Host-visible scratch memory for one submission (uploads, deswizzled texels, readbacks); valid until the submission's fence

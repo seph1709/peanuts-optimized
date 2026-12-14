@@ -447,6 +447,7 @@ enum { GRING = 64 };
 static struct { _Atomic uint64_t frame, ns, t0, t1, span; _Atomic int pending; } g_gpu[GRING];
 static uint64_t g_slot_frame[8]; static uint8_t g_slot_ts[8]; static uint32_t g_slot_parts[8]; static uint32_t g_part_seen;
 enum { QPS = 2 * (NCHUNK + 1) };   // queries a slot: a top and a bottom per part
+static _Atomic uint64_t g_tl_psub[8][NCHUNK + 1];   // PEANUTS OPTIMIZED: DM_TIMELINE, when each part of a slot went to the queue (now_ns, after vkQueueSubmit)
 static int ts_init(void) {
     if (g_ts_ok >= 0) return g_ts_ok;
     g_ts_ok = 0;
@@ -480,6 +481,13 @@ static void gpu_slot_done(unsigned slot) {   // the slot's fence is done: its tw
         // A part's GPU time is what a driver's long-command watchdog sees (the kernel ends a submission that runs too long and the device is lost): the longest ones logged
         double pms = pmax * g_ts_ns / 1e6; static double logged = 200;
         if (pms >= logged) { logged = pms * 1.25; VLOG("GPU time: a part ran %.1f ms (part %u of %u of a submission of frame %llu; the longest so far)", pms, imax + 1, np, (unsigned long long)f); }
+        if (vka_tl_on()) {   // PEANUTS OPTIMIZED: DM_TIMELINE, each part's GPU top and bottom: on the CPU clock with calibrated timestamps, else raw GPU ns with the part's submit time
+            int64_t off = vka_tl_gpu_off(g_ts_ns);
+            for (uint32_t i = 0; i < np; i++) {
+                uint64_t a = (uint64_t)((int64_t)(t[2 * i] * g_ts_ns) + off), b = (uint64_t)((int64_t)(t[2 * i + 1] * g_ts_ns) + off);
+                if (off) vka_tl("gpu", (unsigned long long)f * 100 + i, a, b);
+                else LOG("[tl] gpuraw %llu %.3f %.3f %.3f", (unsigned long long)f * 100 + i, a / 1e6, b / 1e6, atomic_load(&g_tl_psub[slot % 8][i]) / 1e6);
+            } }
         uint64_t s0 = (uint64_t)(t[0] * g_ts_ns), s1 = (uint64_t)(t[2 * np - 1] * g_ts_ns);
         atomic_fetch_add(&g_gpu[k].ns, (uint64_t)(busy * g_ts_ns)); atomic_fetch_add(&g_gpu[k].span, s1 - s0);
         if (s0 < atomic_load(&g_gpu[k].t0)) atomic_store(&g_gpu[k].t0, s0);
@@ -585,6 +593,7 @@ void vka_rp_sub_cont(int on) { g_sub_cont = on != 0; }
 void vka_rp_sub_begin(uint64_t reserved) {   // PEANUTS: known before texture prepare, not only when replaying the first handle
     int cont = g_sub_cont; g_sub_cont = 0;
     uint64_t tb0 = now_ns();
+    if (vka_tl_on()) vka_tl("rbeg", g_frame, tb0, tb0);   // PEANUTS OPTIMIZED: DM_TIMELINE, the replay starts a submission
     vka_perf_thread(0); vka_ctl_sub();
     atomic_store_explicit(&g_rec_tid, gettid(), memory_order_relaxed); replay_nice();
     { uint64_t f = g_job_frame_set ? g_job_frame : g_frame; if (atomic_load(&g_fstart_f[f % 64]) != f) { atomic_store(&g_fstart[f % 64], now_ns()); atomic_store(&g_fstart_f[f % 64], f); } }
@@ -661,6 +670,7 @@ static void part_submit(const void *a) {   // the part ends and goes to the queu
     VkResult r = vk.vkEndCommandBuffer(cb);
     VkSemaphore gs = vka_gate_sem(); VkPipelineStageFlags gst = VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
     if (!r) r = vka_submit(cb, 0, pa.gate && gs ? 1 : 0, &gs, &pa.gate, &gst, VK_NULL_HANDLE);
+    if (pa.q != UINT32_MAX && vka_tl_on()) atomic_store(&g_tl_psub[(pa.q / QPS) % 8][(pa.q % QPS) / 2], now_ns());   // PEANUTS OPTIMIZED: DM_TIMELINE
     if (r) { static _Atomic int n; if (atomic_fetch_add(&n, 1) < 4) VRED("part of a submission: %d", r); vka_qtrace(QT_SUBMIT_ERR, 0, 0, 0, (uint32_t)r, 0, 0, 0, NULL); }
 }
 static void part_begin(const void *a) {
@@ -812,6 +822,7 @@ static uint64_t sub_commit(uint64_t reserved, int has_sig, uint64_t signal) {
     unsigned ks = (g_slot_i - 1) % NSLOT;
     if (!signal && !g_slot[ks].vf) { VkFenceCreateInfo fi = {VK_STRUCTURE_TYPE_FENCE_CREATE_INFO}; if (vk.vkCreateFence(V.dev, &fi, NULL, &g_slot[ks].vf)) g_slot[ks].vf = VK_NULL_HANDLE; }
     if (!r) r = vka_submit_fence(g_cb, signal, !signal ? g_slot[ks].vf : VK_NULL_HANDLE, gate_take());
+    if (g_slot_ts[ks] && g_slot_parts[ks] && g_slot_parts[ks] <= NCHUNK + 1 && vka_tl_on()) atomic_store(&g_tl_psub[ks % 8][g_slot_parts[ks] - 1], now_ns());   // PEANUTS OPTIMIZED: DM_TIMELINE
     if (!r && !signal && g_slot[ks].vf) g_slot[ks].vf_on = 1;   // (no fence made: the slot waits for the timeline, as a signalled one)
     g_t_cm_sub += now_ns() - tc1;
     g_hrec[fence % NHREC].sub_ns = now_ns();

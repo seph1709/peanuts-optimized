@@ -11,6 +11,7 @@
 #include "vka_fd_alias.h"
 #include "../../peanuts/peanuts_memory_probe.h"   // PEANUTS: guest-buffer remap probe (#47)
 #include "vka_tlsig.h"
+static PFN_vkGetCalibratedTimestampsEXT g_tl_calib;   // PEANUTS OPTIMIZED: DM_TIMELINE (vka_tl_on)
 #include "vk_android.h"   // PEANUTS: vka_guest_enabled
 #include "vka_auto.h"
 _Static_assert(VKA_DRV_QCOM == VK_DRIVER_ID_QUALCOMM_PROPRIETARY && VKA_DRV_TURNIP == VK_DRIVER_ID_MESA_TURNIP, "vka_auto.h driver IDs");
@@ -228,7 +229,7 @@ static int init_once(void) {
 
     uint32_t nde = 0; vk.vkEnumerateDeviceExtensionProperties(V.pd, NULL, &nde, NULL);
     VkExtensionProperties *de = calloc(nde ? nde : 1, sizeof *de); vk.vkEnumerateDeviceExtensionProperties(V.pd, NULL, &nde, de);
-    const char *dext[28]; uint32_t ndext = 0;   // PEANUTS: 28 (the AHardwareBuffer import below)
+    const char *dext[30]; uint32_t ndext = 0;   // PEANUTS: 28 (the AHardwareBuffer import below)
     { char q[700]; size_t qn = 0; q[0] = 0;   // the vendor's own extensions (tile properties, render pass transforms ...): what a tiler-specific path could use
       for (uint32_t i = 0; i < nde && qn < sizeof q; i++) if (strstr(de[i].extensionName, "_QCOM_")) qn += (size_t)snprintf(q + qn, sizeof q - qn, " %s", de[i].extensionName + 3);
       if (qn) VLOG("device extensions of the vendor:%s", q); }
@@ -302,6 +303,9 @@ static int init_once(void) {
     if (x_cr) dext[ndext++] = VK_EXT_CONDITIONAL_RENDERING_EXTENSION_NAME;
     V.mem_budget = has_ext(de, nde, VK_EXT_MEMORY_BUDGET_EXTENSION_NAME);   // the image heap's budget, for the texture cache's limit (vka_tex.c img_limit_update)
     if (V.mem_budget) dext[ndext++] = VK_EXT_MEMORY_BUDGET_EXTENSION_NAME;
+    // PEANUTS OPTIMIZED: DM_TIMELINE (vka_tl_on below) puts the GPU's timestamps on the CPU clock: the calibrated timestamps extension, taken only then
+    const char *x_cal = !vka_tl_init() ? NULL : has_ext(de, nde, "VK_KHR_calibrated_timestamps") ? "VK_KHR_calibrated_timestamps" : has_ext(de, nde, "VK_EXT_calibrated_timestamps") ? "VK_EXT_calibrated_timestamps" : NULL;
+    if (x_cal) dext[ndext++] = x_cal;
     free(de);
 
     // Every feature the device has, but robustness and capture-replay (they cost and nothing needs them); the shader side takes what it needs from the same device
@@ -363,6 +367,8 @@ static int init_once(void) {
 #define D(f) vk.f = (PFN_##f)vk.vkGetDeviceProcAddr(V.dev, #f);
     VKA_DEVICE_FNS(D)
 #undef D
+    if (x_cal) { g_tl_calib = (PFN_vkGetCalibratedTimestampsEXT)vk.vkGetDeviceProcAddr(V.dev, x_cal[3] == 'K' ? "vkGetCalibratedTimestampsKHR" : "vkGetCalibratedTimestampsEXT");
+                 VLOG("timeline (DM_TIMELINE): GPU times on the CPU clock through %s%s", x_cal, g_tl_calib ? "" : " (no entry point: GPU lines left out)"); }
     if (!fm5.maintenance5) vk.vkCmdBindIndexBuffer2KHR = NULL;   // PEANUTS: bounded draw ranges
     else if (core_m5) vk.vkCmdBindIndexBuffer2KHR = (PFN_vkCmdBindIndexBuffer2KHR)vk.vkGetDeviceProcAddr(V.dev, "vkCmdBindIndexBuffer2");
     VLOG("bounded index buffer bindings: %s", vk.vkCmdBindIndexBuffer2KHR ? (core_m5 ? "core 1.4" : "KHR_maintenance5") : "unavailable");
@@ -633,6 +639,21 @@ void vka_submit_stats(uint64_t *lock_ns, uint64_t *call_ns, uint64_t *n) { *lock
 static _Atomic uint64_t g_qh_ns[4];
 void vka_qhold_add(int k, uint64_t ns) { g_qh_ns[k & 3] += ns; }
 void vka_qhold_stats(uint64_t *v) { for (int i = 0; i < 4; i++) v[i] = g_qh_ns[i]; }
+// PEANUTS OPTIMIZED: DM_TIMELINE=s (restart only; unset = off) logs "[tl]" lines for 4 s from s seconds after the device is made: each queue submission, the GPU's start
+// and end of each part of a submission (on the CPU clock), the game's submits, fence waits, acquires and presents, and the host's acquires and presents. Times are
+// CLOCK_MONOTONIC in ms. turnip-lab/timeline.py reads them into a per-frame picture of who waits for whom
+static int64_t g_tl_s = -1; static uint64_t g_tl_t0;
+int vka_tl_init(void) { const char *e = getenv("DM_TIMELINE"); g_tl_s = e && *e ? atoll(e) : -1; g_tl_t0 = now_ns(); return g_tl_s >= 0; }
+int vka_tl_on(void) { if (g_tl_s < 0) return 0; uint64_t d = now_ns() - g_tl_t0; return d >= (uint64_t)g_tl_s * 1000000000ull && d < (uint64_t)(g_tl_s + 4) * 1000000000ull; }
+void vka_tl(const char *ev, unsigned long long a, uint64_t t0, uint64_t t1) { LOG("[tl] %s %llu %.3f %.3f", ev, a, t0 / 1e6, t1 / 1e6); }
+// GPU tick t on the CPU clock (ns), from a calibration made at this call; 0 = no calibration
+int64_t vka_tl_gpu_off(double ns_per_tick) {
+    if (!g_tl_calib) return 0;
+    VkCalibratedTimestampInfoEXT ci[2] = {{VK_STRUCTURE_TYPE_CALIBRATED_TIMESTAMP_INFO_EXT, .timeDomain = VK_TIME_DOMAIN_DEVICE_EXT}, {VK_STRUCTURE_TYPE_CALIBRATED_TIMESTAMP_INFO_EXT, .timeDomain = VK_TIME_DOMAIN_CLOCK_MONOTONIC_EXT}};
+    uint64_t ts[2], dev = 0;
+    if (g_tl_calib(V.dev, 2, ci, ts, &dev)) return 0;
+    return (int64_t)ts[1] - (int64_t)(ts[0] * ns_per_tick);
+}
 VkResult vka_submit(VkCommandBuffer cb, uint64_t signal, uint32_t nwait, const VkSemaphore *wait, const uint64_t *wait_vals, const VkPipelineStageFlags *stages, VkSemaphore bin_signal) {
     return submit_x(cb, signal, nwait, wait, wait_vals, stages, bin_signal, VK_NULL_HANDLE);
 }
@@ -663,6 +684,7 @@ static VkResult submit_x(VkCommandBuffer cb, uint64_t signal, uint32_t nwait, co
     g_qs_lock_ns += t1 - t0; g_qs_call_ns += now_ns() - t1; g_qs_n++;
     if (!r && signal > V.tl_queued) __atomic_store_n(&V.tl_queued, signal, __ATOMIC_RELEASE);
     pthread_mutex_unlock(&V.qmu);
+    if (vka_tl_on()) vka_tl(cb ? "sub" : "sub0", signal, t1, now_ns());   // PEANUTS OPTIMIZED: DM_TIMELINE
     if (r == VK_ERROR_DEVICE_LOST) vka_device_lost("a submission");
     return r;
 }
