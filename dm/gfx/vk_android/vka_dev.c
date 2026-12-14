@@ -642,9 +642,10 @@ void vka_qhold_stats(uint64_t *v) { for (int i = 0; i < 4; i++) v[i] = g_qh_ns[i
 // PEANUTS OPTIMIZED: DM_TIMELINE=s (restart only; unset = off) logs "[tl]" lines for 4 s from s seconds after the device is made: each queue submission, the GPU's start
 // and end of each part of a submission (on the CPU clock), the game's submits, fence waits, acquires and presents, and the host's acquires and presents. Times are
 // CLOCK_MONOTONIC in ms. turnip-lab/timeline.py reads them into a per-frame picture of who waits for whom
-static int64_t g_tl_s = -1; static uint64_t g_tl_t0;
-int vka_tl_init(void) { const char *e = getenv("DM_TIMELINE"); g_tl_s = e && *e ? atoll(e) : -1; g_tl_t0 = now_ns(); return g_tl_s >= 0; }
-int vka_tl_on(void) { if (g_tl_s < 0) return 0; uint64_t d = now_ns() - g_tl_t0; return d >= (uint64_t)g_tl_s * 1000000000ull && d < (uint64_t)(g_tl_s + 4) * 1000000000ull; }
+// DM_TIMELINE_LEN: the window's length in seconds (default 4)
+static int64_t g_tl_s = -1, g_tl_len = 4; static uint64_t g_tl_t0;
+int vka_tl_init(void) { const char *e = getenv("DM_TIMELINE"), *l = getenv("DM_TIMELINE_LEN"); g_tl_s = e && *e ? atoll(e) : -1; if (l && atoll(l) > 0) g_tl_len = atoll(l); g_tl_t0 = now_ns(); return g_tl_s >= 0; }
+int vka_tl_on(void) { if (g_tl_s < 0) return 0; uint64_t d = now_ns() - g_tl_t0; return d >= (uint64_t)g_tl_s * 1000000000ull && d < (uint64_t)(g_tl_s + g_tl_len) * 1000000000ull; }
 void vka_tl(const char *ev, unsigned long long a, uint64_t t0, uint64_t t1) { LOG("[tl] %s %llu %.3f %.3f", ev, a, t0 / 1e6, t1 / 1e6); }
 // GPU tick t on the CPU clock (ns), from a calibration made at this call; 0 = no calibration
 int64_t vka_tl_gpu_off(double ns_per_tick) {
