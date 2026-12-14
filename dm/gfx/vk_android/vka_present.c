@@ -14,6 +14,7 @@
 #include "../nvn/nvn_mtl.h"
 #include "vka_present_rot.h"
 #include "vka_present_fsr.h"
+#include "vka_present_fsr1p.h"   // PEANUTS OPTIMIZED: FSR 1 in one pass (DM_VK_FSR_ONEPASS)
 #include "vka_present_crt.h"   // PEANUTS: the CRT look
 #include "vka_present_sgsr.h"  // PEANUTS: SGSR 1 as the present's scaling step
 #if __has_include("game_profile.h")
@@ -283,7 +284,7 @@ static void rot_copy(VkCommandBuffer cb, unsigned k, uint32_t idx, vka_img *im, 
 // ---------- FSR 1 upscale: EASU into an intermediate image, then RCAS into the swapchain image (vka_present_fsr.h) ----------
 // DM_VK_FSR=1 replaces the bilinear blit, or the rotated copy, when the picture is scaled up; DM_VK_FSR_SHARP is RCAS's sharpness in stops (0 = the most,
 // each stop halves it; AMD's default 0.25). Both are live. The intermediate image has the picture's size on the window, one per frame in flight
-static struct { int state; VkFormat fmt; VkPipeline easu, rcas, easu_sc; VkPipelineLayout lay; VkDescriptorSetLayout dsl; VkDescriptorPool pool; VkDescriptorSet set[NFRAME][2]; VkSampler samp;
+static struct { int state; VkFormat fmt; VkPipeline easu, rcas, easu_sc, one; VkPipelineLayout lay; VkDescriptorSetLayout dsl; VkDescriptorPool pool; VkDescriptorSet set[NFRAME][2]; VkSampler samp;
                 VkImage mid[NFRAME]; VkDeviceMemory mem[NFRAME]; VkImageView view[NFRAME]; uint32_t mw[NFRAME], mh[NFRAME]; } g_fsr;
 static int g_sgsr_failed;   // PEANUTS: SGSR 1's pipeline could not be made (sgsr_ready): DM_VK_PRESENT_SGSR then falls back to FSR 1, the upscale the SGSR 1 choice had before
 static int fsr_wanted(void) { return VKA_ENV("DM_VK_FSR", 0) != 0 || (g_sgsr_failed && VKA_ENV("DM_VK_PRESENT_SGSR", 0) != 0); }   // PEANUTS: the fallback
@@ -341,8 +342,10 @@ static int fsr_ready(VkFormat fmt) {
     }
     if (g_fsr.rcas) { vka_queue_idle(); rk.vkDestroyPipeline(V.dev, g_fsr.rcas, NULL); g_fsr.rcas = VK_NULL_HANDLE; }   // a new swapchain format: no pass in flight
     if (g_fsr.easu_sc) { rk.vkDestroyPipeline(V.dev, g_fsr.easu_sc, NULL); g_fsr.easu_sc = VK_NULL_HANDLE; }
+    if (g_fsr.one) { rk.vkDestroyPipeline(V.dev, g_fsr.one, NULL); g_fsr.one = VK_NULL_HANDLE; }
     if (!(g_fsr.rcas = fsr_pipe(vka_fsr_rcas_frag, sizeof vka_fsr_rcas_frag, fmt))) { g_fsr.state = -1; return 0; }
     g_fsr.easu_sc = fsr_pipe(vka_fsr_easu_frag, sizeof vka_fsr_easu_frag, fmt);   // EASU straight into the swapchain image (sharpness off, no turn); NULL: through RCAS as before
+    g_fsr.one = fsr_pipe(vka_fsr_rcas1_frag, sizeof vka_fsr_rcas1_frag, fmt);   // PEANUTS OPTIMIZED: FSR 1 in one pass (fsr_onepass); NULL: the two passes
     g_fsr.state = 1; g_fsr.fmt = fmt;
     VLOG("FSR 1 upscale on (RCAS sharpness %.2f stops)", VKA_ENVF("DM_VK_FSR_SHARP", 0.25));
     return 1;
@@ -374,6 +377,15 @@ static int fsr_mid(unsigned k, uint32_t w, uint32_t h) {
     return 1;
 }
 static uint32_t fsr_bits(float f) { uint32_t u; memcpy(&u, &f, 4); return u; }
+// PEANUTS OPTIMIZED: DM_VK_FSR_ONEPASS (live; default -1 = by the scale): FSR 1 as one pass, RCAS sharpening a bilinear scale of the picture (fsr/fsr_rcas1.frag), with no
+// EASU pass and no intermediate image. EASU's edge-directed scaling matters when the picture is scaled up a lot; at a small scale nearly all of FSR's look is RCAS's
+// sharpening. Default: one pass below 1.3x (Pokémon Shield docked, 1920x1080 on a 2133x1200 letterbox: 1.11x; ~5 ms of GPU a frame less on the Adreno 642L),
+// the two passes above it (720p handheld: 1.67x). 0: always two passes, 1: always one
+static int fsr_onepass(int cw, int ch, int dw, int dh) {
+    int e = (int)VKA_ENV("DM_VK_FSR_ONEPASS", -1);
+    if (e >= 0) return e != 0;
+    return (double)dw < 1.3 * cw && (double)dh < 1.3 * ch;
+}
 // The texture's crop [cx, cx + cw) x [cy, cy + ch) scaled to [dx, dx + dw) x [dy, dy + dh) of swapchain image idx, the rest black. The constants are AMD's FsrEasuConOffset and
 // FsrRcasCon (ffx_fsr1.h) in C; for a lower-left origin (the texture stored bottom-up) EASU's rows are read from the bottom: con0's y scale negated and its offset from the crop's top.
 // 0 = nothing recorded (the texture has no view to sample): the caller blits
@@ -410,11 +422,14 @@ static int fsr_copy(VkCommandBuffer cb, unsigned k, uint32_t idx, vka_img *im, i
         vka_img_barrier(cb, g_simg[idx], VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
         return 1;
     }
+    int one = g_fsr.one && fsr_onepass(cw, ch, dw, dh);   // PEANUTS OPTIMIZED: DM_VK_FSR_ONEPASS
+    { static int lo = -1; if (lo != one) { lo = one; VLOG("FSR 1: %s (%dx%d to %dx%d)", one ? "one pass (RCAS over a bilinear scale)" : "two passes (EASU, RCAS)", cw, ch, dw, dh); } }
     VkViewport v = {0, 0, (float)dw, (float)dh, 0, 1}; VkRect2D sc = {{0, 0}, {(uint32_t)dw, (uint32_t)dh}};
-    vka_img_barrier(cb, g_fsr.mid[k], VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
     VkRenderingAttachmentInfo ca = {VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO, .imageView = g_fsr.view[k], .imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
         .loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE, .storeOp = VK_ATTACHMENT_STORE_OP_STORE};
     VkRenderingInfo ri = {VK_STRUCTURE_TYPE_RENDERING_INFO, .renderArea = sc, .layerCount = 1, .colorAttachmentCount = 1, .pColorAttachments = &ca};
+    if (!one) {
+    vka_img_barrier(cb, g_fsr.mid[k], VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
     vk.vkCmdBeginRendering(cb, &ri);
     rk.vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, g_fsr.easu);
     rk.vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, g_fsr.lay, 0, 1, &g_fsr.set[k][0], 0, NULL);
@@ -424,6 +439,7 @@ static int fsr_copy(VkCommandBuffer cb, unsigned k, uint32_t idx, vka_img *im, i
     rk.vkCmdDraw(cb, 3, 1, 0, 0);
     vk.vkCmdEndRendering(cb);
     vka_img_barrier(cb, g_fsr.mid[k], VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    }
     // RCAS: con0 = FsrRcasCon's (its packed half at word 1 is for the 16-bit path, unused here); words 4-9 turn the swapchain pixel q back to the picture's,
     // q.x * (4, 5) + q.y * (6, 7) + (8, 9): rot_copy's turns in whole pixels (ROTATE_90: the picture's (x, y) = (q.y - dx, W - 1 - dy - q.x)), the viewport as rot_copy's
     int W = (int)g_ext.width, H = (int)g_ext.height, m[6];
@@ -437,14 +453,19 @@ static int fsr_copy(VkCommandBuffer cb, unsigned k, uint32_t idx, vka_img *im, i
     { float st = (float)VKA_ENVF("DM_VK_FSR_SHARP", 0.25);   // below 0: no sharpening at all (RCAS's strength 0 leaves every pixel as EASU made it; the pass still places and turns it)
       pc[0] = fsr_bits(st < 0 ? 0.0f : exp2f(-st)); }
     memcpy(&pc[4], m, sizeof m);
+    if (one) {   // PEANUTS OPTIMIZED: words 12-15: the picture's pixel p to the texture coordinate (p + 0.5) * k.xy + k.zw (the crop, scaled; a lower-left origin read from the bottom)
+        float kx = sx * rw, ky = sy * rh, ox = cx * rw, oy = cy * rh;
+        if (vka_present_origin_ll()) { ky = -ky; oy = (cy + ch) * rh; }
+        pc[12] = fsr_bits(kx); pc[13] = fsr_bits(ky); pc[14] = fsr_bits(ox); pc[15] = fsr_bits(oy);
+    }
     sc = (VkRect2D){{0, 0}, g_ext};
     vka_img_barrier(cb, g_simg[idx], VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
     ca = (VkRenderingAttachmentInfo){VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO, .imageView = g_sview[idx], .imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
         .loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR, .storeOp = VK_ATTACHMENT_STORE_OP_STORE, .clearValue = {.color = {{0, 0, 0, 1}}}};   // the bars
     ri.renderArea = sc;
     vk.vkCmdBeginRendering(cb, &ri);
-    rk.vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, g_fsr.rcas);
-    rk.vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, g_fsr.lay, 0, 1, &g_fsr.set[k][1], 0, NULL);
+    rk.vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, one ? g_fsr.one : g_fsr.rcas);
+    rk.vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, g_fsr.lay, 0, 1, &g_fsr.set[k][one ? 0 : 1], 0, NULL);   // one pass: the picture itself
     rk.vkCmdPushConstants(cb, g_fsr.lay, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof pc, pc);
     rk.vkCmdSetViewport(cb, 0, 1, &v);
     rk.vkCmdSetScissor(cb, 0, 1, &sc);
