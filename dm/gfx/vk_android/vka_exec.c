@@ -968,8 +968,27 @@ static int clear_in_pass(const vka_pclear *c) {
     vka_rp_end();
     return 0;
 }
+// PEANUTS OPTIMIZED: DM_VK_OPLOG=n (restart only) logs the first n clears outside a pass, texture clears and texture copies: size, format, value (what the GPU profile's ops are)
+static int oplog_take(void) { static _Atomic int left = -1; if (atomic_load(&left) < 0) { const char *e = getenv("DM_VK_OPLOG"); atomic_store(&left, e ? atoi(e) : 0); } return atomic_fetch_sub(&left, 1) > 0; }
+// PEANUTS OPTIMIZED: DM_VK_CLEAR_DEDUP (live, default 1): a whole clear outside a pass that repeats the replay's previous operation exactly (the same image, aspect,
+// subresources and value, no draw, dispatch, copy or pass in between) is left out: the image already holds that value. Pokémon Shield clears a 1080p depth buffer
+// three times in a row every frame (~0.24 ms of GPU each on the Adreno 642L)
+static uint64_t g_work_seq;   // GPU work ops replayed (exec): the clear just before is the one whose count is this one's minus 1
+static struct { const vka_img *im; uint64_t serial, ops, draws, rp, work; VkImageAspectFlags asp; int ci; VkFormat fmt; uint32_t lv, l0, nl; VkClearValue v; } g_lastclr;
+static uint64_t g_n_clr_dedup;
+static int clear_repeats(const vka_pclear *c) {
+    int same = c->whole && g_lastclr.im == c->im && g_lastclr.serial == c->im->serial && g_lastclr.ops + 1 == g_stat_ops && g_lastclr.draws == g_stat_draws && g_lastclr.rp == vka_n_rp && g_lastclr.work + 1 == g_work_seq &&
+               g_lastclr.asp == c->asp && g_lastclr.ci == c->ci && g_lastclr.fmt == c->fmt && g_lastclr.lv == c->lv && g_lastclr.l0 == c->l0 && g_lastclr.nl == c->nl && !memcmp(&g_lastclr.v, &c->out, sizeof c->out);
+    g_lastclr.im = c->whole ? c->im : NULL; g_lastclr.serial = c->im->serial; g_lastclr.ops = g_stat_ops; g_lastclr.draws = g_stat_draws; g_lastclr.rp = vka_n_rp; g_lastclr.work = g_work_seq;
+    g_lastclr.asp = c->asp; g_lastclr.ci = c->ci; g_lastclr.fmt = c->fmt; g_lastclr.lv = c->lv; g_lastclr.l0 = c->l0; g_lastclr.nl = c->nl; g_lastclr.v = c->out;
+    if (same && VKA_ENV("DM_VK_CLEAR_DEDUP", 1)) { if (++g_n_clr_dedup == 1 || g_n_clr_dedup % 6000 == 0) VLOG("clears left out (a repeat of the clear just before): %llu", (unsigned long long)g_n_clr_dedup); return 1; }
+    return 0;
+}
 void vka_clear_outside(const vka_pclear *c) {
     vka_img *im = c->im; VkClearValue val = c->out;
+    if (clear_repeats(c)) return;   // PEANUTS OPTIMIZED: DM_VK_CLEAR_DEDUP
+    if (oplog_take()) VLOG("oplog clear-outside frame %llu serial %llu %ux%u VkFormat %d view %d %s %s level %u layers %u value %08x %08x %08x %08x", (unsigned long long)g_frame, (unsigned long long)im->serial, im->w, im->h, im->f.vk, c->fmt,
+                           c->ci >= 0 ? "colour" : "depth/stencil", c->whole ? "whole" : "part", c->lv, c->nl, val.color.uint32[0], val.color.uint32[1], val.color.uint32[2], val.color.uint32[3]);
     // PEANUTS begin: a colour clear through a colour view of a D16 or D32F texture is a depth clear to the red value
     if (c->ci >= 0 && im->f.kind == 3 && (im->f.vk == VK_FORMAT_D16_UNORM || im->f.vk == VK_FORMAT_D32_SFLOAT)) {
         float d = c->out.color.float32[0]; VkClearValue z; memset(&z, 0, sizeof z); z.depthStencil.depth = d > 0 ? (d < 1 ? d : 1) : 0;
@@ -1206,6 +1225,8 @@ static void clear_tex(const p_clear_tex *c) {
         return;
     }
     // PEANUTS end
+    if (oplog_take()) VLOG("oplog texclear frame %llu serial %llu %ux%u VkFormat %d view %d level %u layers %u rect %dx%d value %08x %08x %08x %08x", (unsigned long long)g_frame, (unsigned long long)im->serial, w, h, im->f.vk, f.vk, lv, nl,
+                           c->r.width, c->r.height, val.color.uint32[0], val.color.uint32[1], val.color.uint32[2], val.color.uint32[3]);
     if (c->r.xoffset == 0 && c->r.yoffset == 0 && (uint32_t)c->r.width >= w && (uint32_t)c->r.height >= h && f.vk == im->f.vk && (!is3d || (!l0 && nl == all))) {
         VkImageSubresourceRange rg = {VK_IMAGE_ASPECT_COLOR_BIT, lv, 1, is3d ? 0 : l0, is3d ? 1 : nl}; vk.vkCmdClearColorImage(g_cb, im->img, VK_IMAGE_LAYOUT_GENERAL, &val.color, 1, &rg);
     } else clear_rect(im, f.vk, VK_IMAGE_ASPECT_COLOR_BIT, lv, l0, nl, (VkRect2D){{c->r.xoffset, c->r.yoffset}, {(uint32_t)c->r.width, (uint32_t)c->r.height}}, &val);
@@ -1391,6 +1412,8 @@ static void copy_t2t(const p_copy_t2t *c) {
     if (!c->src || !c->dst) return;
     vka_img *s = vka_tex_get_src(c->src, g_cb), *d = vka_tex_get(c->dst, g_cb);   // PEANUTS: the source is read (vka_tex_get_src)
     if (!s || !d) return;
+    if (oplog_take()) VLOG("oplog copy frame %llu src serial %llu %ux%u VkFormat %d -> dst serial %llu %ux%u VkFormat %d, region %dx%d (%d,%d -> %d,%d) nvn fmt %#x -> %#x", (unsigned long long)g_frame,
+                           (unsigned long long)s->serial, s->w, s->h, s->f.vk, (unsigned long long)d->serial, d->w, d->h, d->f.vk, c->sr.width, c->sr.height, c->sr.xoffset, c->sr.yoffset, c->dr.xoffset, c->dr.yoffset, c->src->d.format, c->dst->d.format);
     vka_tex_own(d, g_cb);
     // PEANUTS: the copy goes by the formats of the two textures the game named, not by their images'. A texture may be a view of an image of another format (textures of
     // two formats over one memory share an image: vka_tex.c, Learned view formats), and judged by the images a copy between two R11G11B10 textures, the second sharing an
@@ -1972,9 +1995,10 @@ static int exec(const uint8_t *p, int depth) {   // 1: parked at a wait (g_pk ho
         if (g_memu_cover && !memu_allowed(h.op) && !(h.op == OP_BARRIER && memu_cross())) g_memu_cover = 0;   // (mesh draws through compute: the look-ahead stopped here)
         int bar_kept = 0;   // a game barrier taken inside the open pass (vka_rp_game_barrier): no pass end, no full barrier
         if (S.rcg.on && S.rcg.sub != g_n_sub && (h.op == OP_UPDATE_UB || h.op == OP_COPY_B2B || h.op == OP_CLEAR_BUF || h.op == OP_COPY_T2B || h.op == OP_TF_STATE)) rcg_settle();   // PEANUTS: DM_VK_RC_GPU: the predicate reads memory before the block's own writes
+        if (h.op == OP_DISPATCH) g_work_seq++;   // PEANUTS OPTIMIZED: DM_VK_CLEAR_DEDUP's count of GPU work (a dispatch, and the ops below)
         switch (h.op) {   // GPU work other than a dispatch: after the barrier the dispatches before it left pending (vka_draw.c "Dispatch order"), and before a part ends at a draw
         case OP_DRAW: case OP_DRAW_IDX: case OP_DRAW_TEX: case OP_CLEAR_COLOR: case OP_CLEAR_DS: case OP_CLEAR_TEX: case OP_CLEAR_BUF: case OP_COPY_B2B: case OP_COPY_B2T:
-        case OP_COPY_T2B: case OP_COPY_T2T: case OP_REPORT_COUNTER: vka_disp_settle(g_cb); break;   // PEANUTS: OP_UPDATE_UB settles only on fallback / flush
+        case OP_COPY_T2B: case OP_COPY_T2T: case OP_REPORT_COUNTER: g_work_seq++; vka_disp_settle(g_cb); break;   // PEANUTS: OP_UPDATE_UB settles only on fallback / flush
         default: break;
         }
         // PEANUTS begin: flush outside-pass deferred inline uniform updates before the next GPU consumer.
