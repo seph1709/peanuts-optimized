@@ -2809,7 +2809,14 @@ NVN(nvnQueuePresentTexture, void, NVNqueue *q, NVNwindow *w, int idx) {
     nvn_pacer pc = {o->pace};
     uint64_t slot = now + nvn_pace(&pc, now, period);
     o->pace = pc.target;
-    if (idx >= 0 && idx < 4) o->avail[idx] = period ? slot + period : 0;
+    // PEANUTS: DM_ACQ_AHEAD=1 hands a presented texture back at its display time instead of one period later, so the game may begin its next frame one
+    // period earlier (triple buffering in effect, one more frame in flight; the rate presents are paced to stays the same). The host copies the guest texture at
+    // present and the acquire still waits for that copy's ticket (mtl_present_wait) with later submissions behind it on the one queue, so the game cannot draw into
+    // it early. With a game's 2 textures the real-device rule leaves the game's submit -> replay recording -> GPU -> present chain one period in all: Breath of the
+    // Wild docked (one submit a frame, ~29 ms recording, ~35 ms GPU) missed it every frame and fell to 3-refresh frames while the GPU idled ~8 ms a frame
+    static int acq_ahead = -1;
+    if (acq_ahead < 0) { const char *e = getenv("DM_ACQ_AHEAD"); acq_ahead = e && atoi(e) > 0; if (acq_ahead) LOG("[nvn] DM_ACQ_AHEAD=1: a presented texture is handed back at its display time (one frame more in flight)"); }
+    if (idx >= 0 && idx < 4) o->avail[idx] = period ? slot + (acq_ahead ? 0 : period) : 0;
     static uint64_t prev_slot; if (prev_slot && period) trow(f, "@display_ms", (slot - prev_slot) / 1e6); prev_slot = slot;   // display interval between two adjacent frames on screen (this is the one to look at for dropped frames)
     // Actual presentation interval (windowed mode): taken 8 presents late (the presented callback has arrived by then), as the difference between the n-th and the (n−1)-th; −1 = discarded
     // PEANUTS: the two times are asked for by the presents' tickets (g_pres_tk), not by the window's count of presents. The graphics layer keeps a present's time under
