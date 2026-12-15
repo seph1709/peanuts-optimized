@@ -65,7 +65,7 @@ public final class DriverActivity extends Activity {
     /** What a source is, in a sentence; a source upstream adds later shows its address only */
     private static final Map<String, String> ABOUT = new HashMap<>();
     static {
-        ABOUT.put("seph1709/turnip-a6xx-ubwc", "Turnip for Adreno 6xx and 7xx that keeps image compression on: about 10-15% faster in some Switch games on an Adreno 642L. Works on Android 12.");
+        ABOUT.put("seph1709/turnip-a6xx-ubwc", "Turnip for Adreno 6xx that keeps image compression on, with cheaper clears and shadow passes, plus per-game options for a compressed screen and for games that draw into their own render target. Tested on an Adreno 642L; Android 9 and later.");
         ABOUT.put("MrPurple666/purple-turnip", "Turnip, the open Mesa driver, in one build for Adreno 6xx, 7xx and 8xx.");
         ABOUT.put("K11MCH1/AdrenoToolsDrivers", "Turnip builds, and Qualcomm's own drivers taken from other devices.");
         ABOUT.put("whitebelyash/freedreno_turnip-CI", "Turnip test builds aimed at Adreno 8xx. Its author calls them unstable.");
