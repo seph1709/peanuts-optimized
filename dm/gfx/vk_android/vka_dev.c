@@ -734,12 +734,21 @@ void vka_fence_post(uint64_t fence, void *ops, int n, void (*run)(void *, int)) 
 }
 // PEANUTS OPTIMIZED: whether a submission up to this fence, not done yet, has CPU-side completion effects (reports, counters, events, copies the game reads):
 // the early queue-fence release (hle_nvn.c DM_SYNC_EARLY) waits for the GPU on those
+// vis per fence (vka_exec.c): 1 event, 2 counter report, 4 samples passed, 8 timestamp report; only the classes the game reads hold the release back.
+// DM_SYNC_EARLY_TS=1 (live, re-read every 200 ms) counts timestamp reports as not read; the kinds that hold each release are counted for the log
+static _Atomic uint32_t g_post_vis[POST_RING];
+_Atomic uint64_t vka_vis_held[4];
+void vka_fence_post_vis(uint64_t fence, uint32_t vis) { atomic_store(&g_post_vis[fence % POST_RING], vis); }
 int vka_fence_effects_pending(uint64_t fence) {
-    int pend = 0;
+    static int ts_free = 0; static uint64_t ts_t;
+    { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); uint64_t ns = (uint64_t)t.tv_sec * 1000000000ull + (uint64_t)t.tv_nsec;
+      if (ns - ts_t > 200000000ull) { const char *e = getenv("DM_SYNC_EARLY_TS"); ts_free = e && atoi(e); ts_t = ns; } }
+    uint32_t mask = ts_free ? 7u : 15u, held = 0;
     pthread_mutex_lock(&g_fmu);
-    for (uint64_t f = g_done + 1; f <= fence && f <= g_submitted && !pend; f++) { post_rec *p = &g_post[f % POST_RING]; if (p->fence == f && p->n > 0) pend = 1; }
+    for (uint64_t f = g_done + 1; f <= fence && f <= g_submitted; f++) { post_rec *p = &g_post[f % POST_RING]; if (p->fence == f && p->n > 0) held |= atomic_load(&g_post_vis[f % POST_RING]) & mask; }
     pthread_mutex_unlock(&g_fmu);
-    return pend;
+    for (int b = 0; b < 4; b++) if (held & (1u << b)) atomic_fetch_add(&vka_vis_held[b], 1);
+    return held != 0;
 }
 void vka_fence_cpu(uint64_t fence, void *ops, int n, void (*run)(void *, int)) {
     if (run) run(ops, n); else free(ops);

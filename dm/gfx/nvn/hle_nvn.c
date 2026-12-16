@@ -1337,7 +1337,9 @@ NVN(nvnSyncWait, NVNsyncWaitResult, const NVNsync *s, uint64_t timeout) {
             else if (vka_fence_queued() >= o->fence) {
                 atomic_fetch_add(&g_sync_ns, now_ns() - t0);
                 if (vka_tl_on()) vka_tl("gwaitq", o->fence, t0, now_ns());
-                static uint64_t se_n; if (++se_n % 300 == 1) LOG("[syncearly] early %llu, waited for the GPU (effects pending) %llu: fence %llu queued (done %s)", (unsigned long long)se_n, (unsigned long long)g_se_guard, (unsigned long long)o->fence, w(o->fence, 0) ? "yes" : "no");
+                static uint64_t se_n; if (++se_n % 300 == 1) { extern _Atomic uint64_t vka_vis_held[4];
+                    LOG("[syncearly] early %llu, waited for the GPU %llu (held by: events %llu, counters %llu, samples passed %llu, timestamps %llu): fence %llu queued (done %s)", (unsigned long long)se_n, (unsigned long long)g_se_guard,
+                        (unsigned long long)vka_vis_held[0], (unsigned long long)vka_vis_held[1], (unsigned long long)vka_vis_held[2], (unsigned long long)vka_vis_held[3], (unsigned long long)o->fence, w(o->fence, 0) ? "yes" : "no"); }
                 atomic_fetch_add_explicit(&nvn_sync_wait_n[1], 1, memory_order_relaxed);
                 return NVN_SYNC_WAIT_RESULT_CONDITION_SATISFIED;
             }

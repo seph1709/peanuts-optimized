@@ -842,7 +842,18 @@ static uint64_t sub_commit(uint64_t reserved, int has_sig, uint64_t signal) {
         }
         if (sr) { vka_fence_cpu(signal, ops, n, post_run); g_cb = VK_NULL_HANDLE; return fence; }
     }
-    if (signal) vka_fence_post(signal, ops, n, post_run);
+    if (signal) {   // PEANUTS OPTIMIZED: which of the effects the game can read (DM_SYNC_EARLY waits for the GPU only on those): 1 event, 2 counter report (timestamps as
+        // their own class, DM_SYNC_EARLY_TS=1 counts them as not read), 5 samples passed; 3 frame span, 4 log marker and 6 queries given back are the host's own
+        void vka_fence_post_vis(uint64_t fence, uint32_t vis);
+        uint32_t vis = 0; const pop *po = ops;
+        for (int i = 0; i < n; i++) {
+            int k = po[i].kind;
+            if (k == 2 && (po[i].type == NVN_COUNTER_TYPE_TIMESTAMP || po[i].type == NVN_COUNTER_TYPE_TIMESTAMP_TOP)) vis |= 8;
+            else if (k == 1 || k == 2 || k == 5) vis |= 1u << (k == 1 ? 0 : k == 2 ? 1 : 2);
+        }
+        vka_fence_post_vis(signal, vis);
+        vka_fence_post(signal, ops, n, post_run);
+    }
     if (atomic_load_explicit(&g_synclog, memory_order_relaxed) > 0)
         VLOG("sync sub: frame %llu fence %llu: %llu draws, %d parts, recorded %.2f-%.2f ms, queued", (unsigned long long)g_frame, (unsigned long long)fence,
              (unsigned long long)(g_stat_draws - g_sub_draws0), g_nx + 1, (g_sub_t0 % 1000000000000ull) / 1e6, ms_now());
