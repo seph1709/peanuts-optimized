@@ -1324,7 +1324,8 @@ NVN(nvnSyncWait, NVNsyncWaitResult, const NVNsync *s, uint64_t timeout) {
     // (the replay has finished reading the game's command memory), as yuzu, Ryujinx and Strato signal a guest fence, not when the GPU has done it.
     // Experiment: guest memory the GPU reads later (vertex data, buffers in placed guest RAM) may be rewritten by the game before the GPU reads it
     {
-        static int se = -1; if (se < 0) { const char *e = getenv("DM_SYNC_EARLY"); se = e ? atoi(e) : 0; }
+        static uint64_t se_t; static int se;   // read again every 200 ms: a live "env DM_SYNC_EARLY=…" control line sets the environment (vka_ctl.c)
+        { uint64_t t = now_ns(); if (t - se_t > 200000000ull) { const char *e = getenv("DM_SYNC_EARLY"); se = e ? atoi(e) : 0; se_t = t; } }
         if (se && o->fenced == 1) {
             uint64_t vka_fence_queued(void);
             uint64_t t0 = now_ns(), end = timeout > 4000000000ull ? t0 + 4000000000ull : t0 + timeout;
