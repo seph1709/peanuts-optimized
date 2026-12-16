@@ -928,6 +928,9 @@ static void frame_rate(double period) {
     int fps = period > 0 ? (int)(1 / period + 0.5) : 0;
     if (fps < 10 || fps > 240 || !g_win) return;
     if (!VKA_ENV("DM_VK_FRAME_RATE", 1)) return;
+    // PEANUTS OPTIMIZED: DM_HZ120=1 asks for a 120 Hz window whatever the game's rate: a 30 fps game's late frame (34-40 ms) is shown at the next 8.3 ms refresh (41.7 ms)
+    // instead of the next 16.7 ms one (50 ms). The launcher asks for no display mode then (input_android.c nxhost_fps_cap_status)
+    if (VKA_ENV("DM_HZ120", 0)) fps = 120;
     {   static int top; static uint64_t top_t;   // the highest rate within the hold; when the game last ran at it
         uint64_t now = now_ns(), hold = (uint64_t)VKA_ENV("DM_VK_FRAME_RATE_HOLD", 5000) * 1000000ull;
         if (fps >= top || !hold || now - top_t > hold) { top = fps; top_t = now; }
@@ -936,7 +939,7 @@ static void frame_rate(double period) {
     if (fps == g_fps_set) return;
     static int (*set_rate)(ANativeWindow *, float, int8_t); static int looked;   // libnativewindow (API 30), not linked: -landroid does not carry it
     if (!looked) { looked = 1; void *h = dlopen("libnativewindow.so", RTLD_NOW); if (h) set_rate = (int (*)(ANativeWindow *, float, int8_t))dlsym(h, "ANativeWindow_setFrameRate"); }
-    int r = set_rate ? set_rate(g_win, (float)fps, ANATIVEWINDOW_FRAME_RATE_COMPATIBILITY_FIXED_SOURCE) : -1;
+    int r = set_rate ? set_rate(g_win, (float)fps, VKA_ENV("DM_HZ120", 0) ? ANATIVEWINDOW_FRAME_RATE_COMPATIBILITY_DEFAULT : ANATIVEWINDOW_FRAME_RATE_COMPATIBILITY_FIXED_SOURCE) : -1;
     VLOG("window frame rate %d fps%s", fps, r ? " (not taken)" : "");
     g_fps_set = fps; g_refresh_n = 1;   // the panel may switch within a few frames
 }
