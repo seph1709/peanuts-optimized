@@ -1609,8 +1609,38 @@ static uint8_t *cmd_alloc(cmd_t *o, uint32_t size) { return cmd_alloc_keep(o, si
 // A recording starts with its first command, as in NVN: no BEGIN record, so an empty recording takes only its END. Games size command memory by GetCommandMemoryUsed
 // (nvn_obj.h draw_rec): Breath of the Wild sums one scratch recording per mesh and per shape and render pass into each model's prerecorded commands, and with an
 // 8-byte BEGIN on each of several hundred recordings a model came out a 4 KB page over its resource size table entry
+// PEANUTS OPTIMIZED: the submit walk (vka_worker.c fence_syncs) reads every record of a submission on the game's thread (~2.5 ms a frame in Breath of the Wild) to find
+// the few it needs. Each ended recording's handle goes into a table with whether it holds one of those records (or a CALL, whose target may); the walk skips a handle
+// the table says has none. A handle not in the table is walked as before. DM_SUBWALK_SKIP=0: walk everything
+enum { SYNCMAP = 1 << 15 };
+static struct { _Atomic uintptr_t h; _Atomic uint32_t has; } g_syncmap[SYNCMAP];
+static void cmd_sync_mark(NVNcommandBuffer *c) { CB(c)->sync_ops = 1; }
+static void syncmap_put(uintptr_t h, uint32_t has) {   // has is stored before the handle is published (a slot being filled holds ~0, which no lookup matches)
+    if (!h) return;
+    uint32_t i = (uint32_t)((h >> 3) * 0x9E3779B1u) & (SYNCMAP - 1);
+    for (int k = 0; k < 16; k++, i = (i + 1) & (SYNCMAP - 1)) {
+        uintptr_t cur = atomic_load_explicit(&g_syncmap[i].h, memory_order_acquire);
+        if (cur == h) { atomic_store(&g_syncmap[i].has, has); return; }
+        if (cur == 0) {
+            uintptr_t z = 0;
+            if (atomic_compare_exchange_strong(&g_syncmap[i].h, &z, ~(uintptr_t)0)) { atomic_store(&g_syncmap[i].has, has); atomic_store_explicit(&g_syncmap[i].h, h, memory_order_release); return; }
+            if (z == h) { atomic_store(&g_syncmap[i].has, has); return; }
+        }
+    }   // no slot: the handle is not in the table, so it is walked
+}
+__attribute__((visibility("default"))) int nvn_handle_may_sync(const void *handle) {   // 0: the recording holds no record the submit walk needs
+    static int on = -1; static uint64_t on_t; { uint64_t t = now_ns(); if (on < 0 || t - on_t > 200000000ull) { const char *e = getenv("DM_SUBWALK_SKIP"); on = e ? atoi(e) : 1; on_t = t; } }
+    if (!on) return 1;
+    uintptr_t h = (uintptr_t)handle; uint32_t i = (uint32_t)((h >> 3) * 0x9E3779B1u) & (SYNCMAP - 1);
+    for (int k = 0; k < 16; k++, i = (i + 1) & (SYNCMAP - 1)) {
+        uintptr_t cur = atomic_load_explicit(&g_syncmap[i].h, memory_order_acquire);
+        if (cur == h) return atomic_load(&g_syncmap[i].has) != 0;
+        if (cur == 0) return 1;
+    }
+    return 1;
+}
 NVN(nvnCommandBufferBeginRecording, void, NVNcommandBuffer *c) {
-    cmd_t *o = CB(c);
+    cmd_t *o = CB(c); o->sync_ops = 0;
     if (o->recording) LOG("[RED] BeginRecording re-entered");
     o->recording = 2;   // 2: recording, no command yet (cmd_alloc sets begin)
 }
@@ -1619,6 +1649,7 @@ NVN(nvnCommandBufferEndRecording, NVNcommandHandle, NVNcommandBuffer *c) {
     uint8_t *p = cmd_alloc_keep(o, 8, 0); put_hdr(p, OP_END, 8);   // nothing follows: the END may take the segment's last bytes
     o->recording = 0;
     cmdarena_end(o);   // PEANUTS: #807, a room's tail after the END goes back
+    syncmap_put((uintptr_t)o->begin, o->sync_ops);   // PEANUTS OPTIMIZED: the submit walk's table (above)
     return (NVNcommandHandle)o->begin;
 }
 NVN(nvnCommandBufferIsRecording, NVNboolean, const NVNcommandBuffer *c) { return ((const cmd_t *)c)->recording != 0; }
@@ -1641,6 +1672,7 @@ static void cmd_copy_list(cmd_t *o, const uint8_t *s) {
             return;
         }
         memcpy(cmd_alloc(o, h.size), s, h.size);
+        if (h.op == OP_FENCE_SYNC || h.op == OP_WAIT_SYNC || h.op == OP_WAIT_EVENT || h.op == OP_SIGNAL_EVENT || h.op == OP_CALL) o->sync_ops = 1;   // PEANUTS OPTIMIZED
         s += h.size;
     }
 }
@@ -1649,18 +1681,19 @@ NVN(nvnCommandBufferCopyCommands, void, NVNcommandBuffer *c, int n, const NVNcom
 }
 static void cmd_call_lists(NVNcommandBuffer *c, int n, const NVNcommandHandle *h) {   // CallCommands: the source stays the game's until the GPU is done with it
     for (int i = 0; i < n; i++) { uint8_t *p = cmd_alloc(CB(c), 16); put_hdr(p, OP_CALL, 16); memcpy(p + 8, &h[i], 8); }
+    if (n > 0) cmd_sync_mark(c);   // PEANUTS OPTIMIZED: the submit walk follows the CALL
 }
 // PEANUTS end
 NVN(nvnCommandBufferSignalEvent, void, NVNcommandBuffer *c, const NVNevent *e, NVNeventSignalMode m, NVNeventSignalLocation loc, int flags, uint32_t v) {
     (void)loc; (void)flags;
-    uint8_t *p = cmd_alloc(CB(c), 24); put_hdr(p, OP_SIGNAL_EVENT, 24);
+    uint8_t *p = cmd_alloc(CB(c), 24); put_hdr(p, OP_SIGNAL_EVENT, 24); cmd_sync_mark(c);
     const ev_t *ev = (const ev_t *)e; volatile uint32_t *val = ev->val; uint32_t mm = m;
     memcpy(p + 8, &val, 8); memcpy(p + 16, &mm, 4); memcpy(p + 20, &v, 4);
 }
 // A fence recorded in a command buffer: the replay fences the sync with the submission that reaches this point (OP_FENCE_SYNC). Unreal Engine's NVN RHI fences its command buffers this way (Octopath Traveler 0); Pokémon Legends: Z-A fences once a frame this way and waits on it
 NVN(nvnCommandBufferFenceSync, void, NVNcommandBuffer *c, NVNsync *s, NVNsyncCondition cond, int flags) {
     (void)cond; (void)flags;
-    uint8_t *p = cmd_alloc(CB(c), 16); put_hdr(p, OP_FENCE_SYNC, 16); memcpy(p + 8, &s, 8);
+    uint8_t *p = cmd_alloc(CB(c), 16); put_hdr(p, OP_FENCE_SYNC, 16); memcpy(p + 8, &s, 8); cmd_sync_mark(c);
 }
 NVN(nvnCommandBufferResetCounter, void, NVNcommandBuffer *c, NVNcounterType t) {
     uint8_t *p = cmd_alloc(CB(c), 16); put_hdr(p, OP_RESET_COUNTER, 16); uint64_t tt = t; memcpy(p + 8, &tt, 8);
@@ -2833,8 +2866,8 @@ NVN(nvnQueuePresentTexture, void, NVNqueue *q, NVNwindow *w, int idx) {
     // present and the acquire still waits for that copy's ticket (mtl_present_wait) with later submissions behind it on the one queue, so the game cannot draw into
     // it early. With a game's 2 textures the real-device rule leaves the game's submit -> replay recording -> GPU -> present chain one period in all: Breath of the
     // Wild docked (one submit a frame, ~29 ms recording, ~35 ms GPU) missed it every frame and fell to 3-refresh frames while the GPU idled ~8 ms a frame
-    static int acq_ahead = -1;
-    if (acq_ahead < 0) { const char *e = getenv("DM_ACQ_AHEAD"); acq_ahead = e && atoi(e) > 0; if (acq_ahead) LOG("[nvn] DM_ACQ_AHEAD=1: a presented texture is handed back at its display time (one frame more in flight)"); }
+    static int acq_ahead = -1; static uint64_t acq_t;   // PEANUTS OPTIMIZED: read again every 200 ms (a live "env DM_ACQ_AHEAD=…" control line)
+    { uint64_t t = now_ns(); if (acq_ahead < 0 || t - acq_t > 200000000ull) { const char *e = getenv("DM_ACQ_AHEAD"); int v = e && atoi(e) > 0; if (v != acq_ahead && v) LOG("[nvn] DM_ACQ_AHEAD=1: a presented texture is handed back at its display time (one frame more in flight)"); acq_ahead = v; acq_t = t; } }
     if (idx >= 0 && idx < 4) o->avail[idx] = period ? slot + (acq_ahead ? 0 : period) : 0;
     static uint64_t prev_slot; if (prev_slot && period) trow(f, "@display_ms", (slot - prev_slot) / 1e6); prev_slot = slot;   // display interval between two adjacent frames on screen (this is the one to look at for dropped frames)
     // Actual presentation interval (windowed mode): taken 8 presents late (the presented callback has arrived by then), as the difference between the n-th and the (n−1)-th; −1 = discarded
@@ -3626,13 +3659,13 @@ NVN(nvnCommandBufferSetDepthRanges, void, NVNcommandBuffer *c, int first, int n,
 // Android replay parks the waiting queue's work until the producer on another queue has been replayed (vk_android/vka_qsched.h); the Metal replay passes them at once.
 // Before 2026-11-09 both were empty implementations: Ocarina of Time's ambient-cache pass (queue 5) waits for its SH lighting producer (queue 1), which it submits later
 NVN(nvnCommandBufferWaitEvent, void, NVNcommandBuffer *c, const NVNevent *e, NVNeventWaitMode m, uint32_t v) {
-    *REC(c, OP_WAIT_EVENT, p_wait_event) = (p_wait_event){((const ev_t *)e)->val, (uint32_t)m, v};
+    cmd_sync_mark(c); *REC(c, OP_WAIT_EVENT, p_wait_event) = (p_wait_event){((const ev_t *)e)->val, (uint32_t)m, v};
 }
-NVN(nvnCommandBufferWaitSync, void, NVNcommandBuffer *c, const NVNsync *s) { *REC(c, OP_WAIT_SYNC, p_wait_sync) = (p_wait_sync){(const sync_t *)s}; }
+NVN(nvnCommandBufferWaitSync, void, NVNcommandBuffer *c, const NVNsync *s) { cmd_sync_mark(c); *REC(c, OP_WAIT_SYNC, p_wait_sync) = (p_wait_sync){(const sync_t *)s}; }
 // GPU value write: ReportValue = write a 32-bit value to the address when this point is reached (the replay layer's event write, applied on completion)
 NVN(nvnCommandBufferReportValue, void, NVNcommandBuffer *c, uint32_t v, NVNbufferAddress a) {
     shp_bind(SHK_REPORT, a, 4);
-    uint8_t *p = cmd_alloc(CB(c), 24); put_hdr(p, OP_SIGNAL_EVENT, 24);
+    uint8_t *p = cmd_alloc(CB(c), 24); put_hdr(p, OP_SIGNAL_EVENT, 24); cmd_sync_mark(c);
     volatile uint32_t *val = (volatile uint32_t *)(uintptr_t)a; uint32_t mm = NVN_EVENT_SIGNAL_MODE_WRITE;
     memcpy(p + 8, &val, 8); memcpy(p + 16, &mm, 4); memcpy(p + 20, &v, 4);
 }
