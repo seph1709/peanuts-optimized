@@ -1297,6 +1297,7 @@ NVN(nvnCommandBufferResolveDepthBuffer, void, NVNcommandBuffer *c) { (void)c; st
 // depth-stencil state still does. The host does no ZCull, so there is nothing to set (Donkey Kong Bananza: EQUAL, 0xff)
 NVN_NOPROTO(nvnCommandBufferSetStencilCullCriteria, void, NVNcommandBuffer *c, int func, int ref) { (void)c; (void)func; (void)ref; }
 static _Atomic uint64_t g_sync_ns;
+static uint64_t g_se_guard;   // PEANUTS OPTIMIZED: DM_SYNC_EARLY waits that went to the GPU because effects were pending
 // SyncWait's answers by kind, and QueueFinish calls, for diagnostics (vka_draw.c, DM_VK_DISP_OBJ): [0] already signaled, [1] satisfied after a wait, [2] timed out on a fenced
 // sync, [3] a sync never fenced (already signaled at once), [4] QueueFinish   // PEANUTS(upstream-candidate)
 _Atomic uint64_t nvn_sync_wait_n[5];
@@ -1330,10 +1331,13 @@ NVN(nvnSyncWait, NVNsyncWaitResult, const NVNsync *s, uint64_t timeout) {
             uint64_t vka_fence_queued(void);
             uint64_t t0 = now_ns(), end = timeout > 4000000000ull ? t0 + 4000000000ull : t0 + timeout;
             while (vka_fence_queued() < o->fence && now_ns() < end) { struct timespec ts = {0, 100000}; nanosleep(&ts, NULL); }
-            if (vka_fence_queued() >= o->fence) {
+            int vka_fence_effects_pending(uint64_t fence);   // a submission with effects the game may read (reports, counters, copies back) waits for the GPU (se 1);
+            // DM_SYNC_EARLY=2: every queued fence is released early, as before
+            if (vka_fence_queued() >= o->fence && se != 2 && vka_fence_effects_pending(o->fence)) g_se_guard++;
+            else if (vka_fence_queued() >= o->fence) {
                 atomic_fetch_add(&g_sync_ns, now_ns() - t0);
                 if (vka_tl_on()) vka_tl("gwaitq", o->fence, t0, now_ns());
-                static uint64_t se_n; if (++se_n % 600 == 1) LOG("[syncearly] wait %llu: fence %llu queued (done %s)", (unsigned long long)se_n, (unsigned long long)o->fence, w(o->fence, 0) ? "yes" : "no");
+                static uint64_t se_n; if (++se_n % 300 == 1) LOG("[syncearly] early %llu, waited for the GPU (effects pending) %llu: fence %llu queued (done %s)", (unsigned long long)se_n, (unsigned long long)g_se_guard, (unsigned long long)o->fence, w(o->fence, 0) ? "yes" : "no");
                 atomic_fetch_add_explicit(&nvn_sync_wait_n[1], 1, memory_order_relaxed);
                 return NVN_SYNC_WAIT_RESULT_CONDITION_SATISFIED;
             }

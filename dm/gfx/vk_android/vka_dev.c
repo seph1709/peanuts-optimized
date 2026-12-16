@@ -732,6 +732,15 @@ void vka_fence_post(uint64_t fence, void *ops, int n, void (*run)(void *, int)) 
     if (fence > g_submitted) g_submitted = fence;
     pthread_cond_broadcast(&g_scv); pthread_mutex_unlock(&g_fmu);
 }
+// PEANUTS OPTIMIZED: whether a submission up to this fence, not done yet, has CPU-side completion effects (reports, counters, events, copies the game reads):
+// the early queue-fence release (hle_nvn.c DM_SYNC_EARLY) waits for the GPU on those
+int vka_fence_effects_pending(uint64_t fence) {
+    int pend = 0;
+    pthread_mutex_lock(&g_fmu);
+    for (uint64_t f = g_done + 1; f <= fence && f <= g_submitted && !pend; f++) { post_rec *p = &g_post[f % POST_RING]; if (p->fence == f && p->n > 0) pend = 1; }
+    pthread_mutex_unlock(&g_fmu);
+    return pend;
+}
 void vka_fence_cpu(uint64_t fence, void *ops, int n, void (*run)(void *, int)) {
     if (run) run(ops, n); else free(ops);
     pthread_mutex_lock(&g_fmu);
