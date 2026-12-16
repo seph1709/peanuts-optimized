@@ -1320,6 +1320,24 @@ NVN(nvnSyncWait, NVNsyncWaitResult, const NVNsync *s, uint64_t timeout) {
         }
     }
     if (w(o->fence, 0)) { atomic_fetch_add_explicit(&nvn_sync_wait_n[0], 1, memory_order_relaxed); return NVN_SYNC_WAIT_RESULT_ALREADY_SIGNALED; }
+    // turnip-lab DM_SYNC_EARLY=1 (default 0): a wait on a queue fence ends once the replay has recorded the fence's work and handed it to the GPU queue
+    // (the replay has finished reading the game's command memory), as yuzu, Ryujinx and Strato signal a guest fence, not when the GPU has done it.
+    // Experiment: guest memory the GPU reads later (vertex data, buffers in placed guest RAM) may be rewritten by the game before the GPU reads it
+    {
+        static int se = -1; if (se < 0) { const char *e = getenv("DM_SYNC_EARLY"); se = e ? atoi(e) : 0; }
+        if (se && o->fenced == 1) {
+            uint64_t vka_fence_queued(void);
+            uint64_t t0 = now_ns(), end = timeout > 4000000000ull ? t0 + 4000000000ull : t0 + timeout;
+            while (vka_fence_queued() < o->fence && now_ns() < end) { struct timespec ts = {0, 100000}; nanosleep(&ts, NULL); }
+            if (vka_fence_queued() >= o->fence) {
+                atomic_fetch_add(&g_sync_ns, now_ns() - t0);
+                if (vka_tl_on()) vka_tl("gwaitq", o->fence, t0, now_ns());
+                static uint64_t se_n; if (++se_n % 600 == 1) LOG("[syncearly] wait %llu: fence %llu queued (done %s)", (unsigned long long)se_n, (unsigned long long)o->fence, w(o->fence, 0) ? "yes" : "no");
+                atomic_fetch_add_explicit(&nvn_sync_wait_n[1], 1, memory_order_relaxed);
+                return NVN_SYNC_WAIT_RESULT_CONDITION_SATISFIED;
+            }
+        }
+    }
     uint64_t t0 = now_ns(); int ok = w(o->fence, timeout); atomic_fetch_add(&g_sync_ns, now_ns() - t0);   // the frame's blocked SyncWait time (@sync_ms)
     if (vka_tl_on()) vka_tl("gwait", o->fence, t0, now_ns());   // PEANUTS OPTIMIZED: DM_TIMELINE, a blocked wait (age: the fence against the newest)
     if (sw_log_on() && o->fenced == 1) { int a = sw_age(o->fence); g_sw_n[a]++; g_sw_ns[a] += now_ns() - t0; }
